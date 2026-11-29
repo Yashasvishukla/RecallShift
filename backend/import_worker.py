@@ -1,6 +1,8 @@
 import logging
 import os
-from time import sleep
+from signal import SIGINT, SIGTERM, signal
+from threading import Event
+from time import monotonic
 from uuid import uuid4
 
 import psycopg
@@ -10,6 +12,7 @@ from psycopg.types.json import Jsonb
 from .candidates import add_candidate
 from .extraction import grok_model, propose, run_extraction
 from .embeddings import VERSION, EmbeddingUnavailable, embed
+from .operations import emit
 from .parsing import ImportFailure, chunks, fetch_page, pdf_pages
 
 MAX_ATTEMPTS = 3
@@ -31,7 +34,8 @@ def scope(db, owner):
 
 def claim(db):
     with db.transaction():
-        job = db.execute("""SELECT owner,source_id,stage,attempts FROM import_jobs
+        job = db.execute("""SELECT owner,source_id,stage,attempts,
+            extract(epoch FROM now()-available_at)::double precision AS wait_seconds FROM import_jobs
             WHERE status IN ('queued','running') AND available_at<=now()
             ORDER BY available_at,source_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
         if not job:
@@ -171,6 +175,7 @@ def process_one(db):
         return job is not None
     key = (job["owner"], job["source_id"])
     stage = job["stage"]
+    started = monotonic()
     failure = None
     message = None
     try:
@@ -220,28 +225,49 @@ def process_one(db):
             return True
         if failure:
             retry = failure.retry and job["attempts"] < MAX_ATTEMPTS
+            outcome = "retry" if retry else "failed"
             db.execute("""UPDATE import_jobs SET status=%s, message=%s, token=NULL,version=version+1,
                 available_at=now()+make_interval(secs=>%s) WHERE owner=%s AND source_id=%s""",
                 ("queued" if retry else "failed", str(failure), 2**job["attempts"], *key))
         else:
             message = save(db, key, result) or message
+            outcome = "ready" if next_stage == "done" else "advanced"
             db.execute("""UPDATE import_jobs SET stage=%s,status=%s,attempts=0,token=NULL,
                 available_at=now(),version=version+1,message=%s WHERE owner=%s AND source_id=%s""",
                 (next_stage, "ready" if next_stage == "done" else "queued", message, *key))
+    emit(logger, "import_stage", stage=stage, outcome=outcome, attempt=job["attempts"],
+         queue_wait_seconds=round(job["wait_seconds"], 3),
+         elapsed_ms=round((monotonic() - started) * 1000, 2))
     return True
+
+
+def report_queue(db):
+    queue = db.execute("""SELECT count(*) FILTER (WHERE status='queued') AS queued,
+        count(*) FILTER (WHERE status='running') AS running,
+        coalesce(extract(epoch FROM now()-min(available_at) FILTER (WHERE available_at<=now())),
+                 0)::double precision AS oldest_dispatchable_seconds
+        FROM import_jobs WHERE status IN ('queued','running')""").fetchone()
+    emit(logger, "import_queue", **queue)
 
 
 def main():
     logging.basicConfig(level=logging.INFO)
-    while True:
+    stopping = Event()
+    for signum in (SIGINT, SIGTERM):
+        signal(signum, lambda *_: stopping.set())
+    next_report = 0
+    while not stopping.is_set():
         try:
             with worker_connection() as db:
-                while True:
+                while not stopping.is_set():
+                    if monotonic() >= next_report:
+                        report_queue(db)
+                        next_report = monotonic() + 30
                     if not process_one(db):
-                        sleep(1)
+                        stopping.wait(1)
         except psycopg.Error:
             logger.error("Import worker could not complete a database operation. Reconnecting.")
-            sleep(3)
+            stopping.wait(3)
 
 
 if __name__ == "__main__":

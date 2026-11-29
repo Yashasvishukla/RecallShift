@@ -8,6 +8,8 @@ URL = os.getenv("RECALLSHIFT_TEST_URL", "http://127.0.0.1:3000")
 passage = "B-tree indexes order keys, allowing a contiguous range scan."
 prompt = "Why does a B-tree support range queries?"
 answer = "The keys are sorted, so the range is contiguous."
+username = "review-" + uuid4().hex
+password = "local browser example password"
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.getenv("RECALLSHIFT_CHROME_CHANNEL", "chrome"))
@@ -32,8 +34,8 @@ with sync_playwright() as playwright:
     assert "next=%2Fknowledge%2Fnew" in page.url
     layout(1440, 390, 320)
     button("Create account").click()
-    page.get_by_label("Username").fill("review-" + uuid4().hex)
-    page.get_by_label("Password", exact=True).fill("local browser example password")
+    page.get_by_label("Username").fill(username)
+    page.get_by_label("Password", exact=True).fill(password)
     button("Create account").click()
     expect(page.get_by_role("heading", name="Keep your recovery code")).to_be_visible()
     button("Continue").click()
@@ -92,11 +94,28 @@ with sync_playwright() as playwright:
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_be_hidden()
+    expect(button("Open navigation")).to_be_focused()
+
+    page.keyboard.press("Control+k")
+    query = page.get_by_role("searchbox", name="Search terms or question")
+    expect(query).to_be_focused()
+    layout(1440, 390, 320)
+    query.fill("contiguous")
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("status").filter(has_text="1 shown · Keyword search")).to_be_visible()
+    expect(page.get_by_role("link", name="B-tree", exact=False)).to_be_visible()
 
     page.goto(URL + "/settings")
     button("Sign out").click()
     expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
     assert page.evaluate("Object.keys(localStorage).filter(k=>k.startsWith('recallshift:')).length") == 0
+    page.goto(URL + "/search")
+    expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
+    assert "next=%2Fsearch" in page.url
+    page.get_by_label("Username").fill(username)
+    page.get_by_label("Password", exact=True).fill(password)
+    button("Sign in").click()
+    expect(page.get_by_role("searchbox", name="Search terms or question")).to_be_focused()
     assert not errors, errors
 
     wireframe = browser.new_page()

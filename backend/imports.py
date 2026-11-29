@@ -2,6 +2,7 @@ import base64
 import binascii
 import hashlib
 import json
+import os
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
@@ -58,6 +59,17 @@ class PDFImport(ImportSource):
 TypedSource = Annotated[Note | TextImport | URLImport | PDFImport, Field(discriminator="kind")]
 source_input = TypeAdapter(TypedSource)
 legacy_note = TypeAdapter(Note)
+
+
+def check_import_capacity(db, user):
+    # Admission callers hold the learner row lock until their transaction commits.
+    limit = int(os.getenv("MAX_ACTIVE_IMPORTS", "10"))
+    if limit < 1:
+        raise ValueError("MAX_ACTIVE_IMPORTS must be a positive integer.")
+    at_capacity = db.execute("""SELECT 1 FROM import_jobs WHERE owner=%s
+        AND status IN ('queued','running') OFFSET %s LIMIT 1""", (user, limit - 1)).fetchone()
+    if at_capacity:
+        raise HTTPException(429, "Your import queue is full. Wait for an import to finish or cancel one.")
 
 
 async def read_source(request: Request):
@@ -119,6 +131,7 @@ def enqueue(data: ImportSource, user, db):
     if not existing:
         if data.generate and not preferences["ai_processing"]:
             raise HTTPException(422, "Enable AI suggestions in Settings before sending passages to Grok.")
+        check_import_capacity(db, user)
         inserted = db.execute("""INSERT INTO sources(owner,id,title,passage,kind) VALUES (%s,%s,%s,%s,%s)
             ON CONFLICT DO NOTHING RETURNING id""", (user, source_id, data.title, passage, data.kind)).fetchone()
         if not inserted:

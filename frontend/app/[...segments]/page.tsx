@@ -7,6 +7,7 @@ const fixed = [
   "/revision",
   "/knowledge",
   "/knowledge/new",
+  "/search",
   "/connections",
   "/connections/new",
   "/graph",

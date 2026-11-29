@@ -18,6 +18,7 @@ import {
 import { Login, Settings } from "./account";
 import { Capture, Library, Source } from "./notes";
 import { Studio } from "./studio";
+import { Search } from "./search";
 import { ConnectionDetail, Connections, ProposeConnection } from "./connections";
 
 function Today({ me, planner }: { me: Me; planner: boolean }) {
@@ -217,6 +218,7 @@ function Private({ path }: { path: string }) {
   if (!me) return <Waiting {...state} />;
   if (path === "/knowledge/new") return <Capture me={me} />;
   if (path === "/knowledge") return <Library me={me} />;
+  if (path === "/search") return <Search me={me} />;
   if (path === "/graph") return <Connections me={me} graph />;
   if (path === "/connections") return <Connections me={me} />;
   if (path === "/connections/new") return <ProposeConnection me={me} />;

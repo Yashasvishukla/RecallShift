@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 
 from .auth import COOKIE, DB, User, connect, digest
-from .imports import job_status
+from .imports import check_import_capacity, job_status
 
 router = APIRouter()
 ACTIVE = {"queued", "running"}
@@ -30,9 +30,12 @@ def status(source_id: UUID, user: User, db: DB):
 @router.post("/sources/{source_id}/status")
 def change_status(source_id: UUID, action: Literal["retry", "cancel"], user: User, db: DB):
     if action == "retry":
-        db.execute("""UPDATE import_jobs SET status='queued', attempts=0, message=NULL,
-            available_at=now(),version=version+1 WHERE owner=%s AND source_id=%s
-            AND status IN ('failed','cancelled')""", (user, source_id))
+        db.execute("SELECT 1 FROM learners WHERE id=%s FOR NO KEY UPDATE", (user,))
+        if get_job(db, user, source_id)["status"] in {"failed", "cancelled"}:
+            check_import_capacity(db, user)
+            db.execute("""UPDATE import_jobs SET status='queued', attempts=0, message=NULL,
+                available_at=now(),version=version+1 WHERE owner=%s AND source_id=%s
+                AND status IN ('failed','cancelled')""", (user, source_id))
     else:
         cancelled = db.execute("""UPDATE import_jobs SET status='cancelled',token=NULL,message=NULL,version=version+1
             WHERE owner=%s AND source_id=%s AND status IN ('queued','running') RETURNING version""",
