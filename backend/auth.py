@@ -15,9 +15,12 @@ router = APIRouter()
 COOKIE = "recallshift_session"
 
 
+def connect():
+    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, options="-c timezone=UTC")
+
+
 def connection():
-    with psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row,
-                         options="-c timezone=UTC") as conn:
+    with connect() as conn:
         yield conn
 
 
@@ -118,11 +121,12 @@ def logout(request: Request, response: Response, db: DB):
 class Preferences(BaseModel):
     budget: int = Field(ge=1, le=60)
     timezone: str = Field(min_length=1, max_length=100)
+    ai_processing: bool | None = None
 
 
 @router.get("/me")
 def me(user: User, db: DB):
-    return db.execute("SELECT id,username,budget,timezone FROM learners WHERE id=%s", (user,)).fetchone()
+    return db.execute("SELECT id,username,budget,timezone,ai_processing FROM learners WHERE id=%s", (user,)).fetchone()
 
 
 @router.put("/me")
@@ -131,6 +135,9 @@ def preferences(data: Preferences, user: User, db: DB):
         ZoneInfo(data.timezone)
     except (ValueError, ZoneInfoNotFoundError):
         raise HTTPException(422, "Choose a valid IANA time zone.")
-    db.execute("UPDATE learners SET budget=%s,timezone=%s WHERE id=%s",
-               (data.budget, data.timezone, user))
+    db.execute("""UPDATE learners SET budget=%s,timezone=%s,
+        ai_processing=coalesce(%s,ai_processing),
+        ai_consent_version=ai_consent_version+CASE WHEN %s::boolean IS NOT NULL AND %s<>ai_processing THEN 1 ELSE 0 END
+        WHERE id=%s""", (data.budget, data.timezone, data.ai_processing, data.ai_processing,
+                         data.ai_processing, user))
     return me(user, db)

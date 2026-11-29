@@ -5,11 +5,18 @@ from uuid import uuid4
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
+from .candidates import add_candidate
+from .extraction import grok_model, propose, run_extraction
+from .embeddings import VERSION, EmbeddingUnavailable, embed
 from .parsing import ImportFailure, chunks, fetch_page, pdf_pages
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 180
+INDEX_BATCH_SIZE = 2
+INDEX_BATCH_TIMEOUT = 75
+DAILY_GENERATIONS = 20
 logger = logging.getLogger(__name__)
 
 
@@ -71,19 +78,137 @@ def save_parsed(db, key, parsed):
                    (final_url, original, *key))
 
 
+def build_embeddings(passages):
+    if not passages:
+        return []
+    try:
+        vectors = embed([row["passage"] for row in passages], timeout=INDEX_BATCH_TIMEOUT)
+    except EmbeddingUnavailable:
+        raise ImportFailure("Semantic indexing is unavailable. Keyword search is ready. Retry to add semantic search.",
+                            retry=True) from None
+    if vectors is None:
+        return None
+    return list(zip((row["ordinal"] for row in passages), vectors, strict=True))
+
+
+def save_embeddings(db, key, rows):
+    if rows:
+        with db.cursor() as cursor:
+            cursor.executemany("""UPDATE source_chunks SET embedding=%s::vector,embedding_version=%s
+                WHERE owner=%s AND source_id=%s AND ordinal=%s""",
+                [(vector, VERSION, *key, ordinal) for ordinal, vector in rows])
+
+
+def generation_state(db, key):
+    return db.execute("""SELECT i.generate,i.generation,
+        l.ai_processing AND l.ai_consent_version=i.consent_version AS allowed
+        FROM source_imports i JOIN learners l ON l.id=i.owner
+        WHERE i.owner=%s AND i.source_id=%s FOR SHARE OF l""", key).fetchone()
+
+
+def extract(db, key, token, passages):
+    with db.transaction():
+        scope(db, key[0])
+        if not still_leased(db, key, token):
+            return None, None
+        state = generation_state(db, key)
+    if not state["generate"]:
+        return None, None
+    if not state["allowed"]:
+        return None, "AI permission changed. You can write your own practice question."
+
+    def load_or_generate(inputs):
+        with db.transaction():
+            scope(db, key[0])
+            if not still_leased(db, key, token):
+                return {}
+            state = generation_state(db, key)
+            if not state["allowed"]:
+                return {}
+            if state["generation"] is not None:
+                return state["generation"]
+            model, secret = grok_model()
+            if not model or not secret:
+                raise ImportFailure("Grok is unavailable on this server. You can write your own practice question.")
+            usage = db.execute("""INSERT INTO generation_usage(owner,day,calls) VALUES (%s,CURRENT_DATE,1)
+                ON CONFLICT (owner,day) DO UPDATE SET calls=generation_usage.calls+1
+                WHERE generation_usage.calls<%s RETURNING calls""", (key[0], DAILY_GENERATIONS)).fetchone()
+            if usage is None:
+                raise ImportFailure("Today's AI allowance is used. Retry tomorrow or write your own question.")
+        payload = propose(inputs, model, secret)
+        payload["ordinals"] = [row["ordinal"] for row in inputs]
+        with db.transaction():
+            scope(db, key[0])
+            if not still_leased(db, key, token) or not generation_state(db, key)["allowed"]:
+                return {}
+            db.execute("UPDATE source_imports SET generation=%s WHERE owner=%s AND source_id=%s",
+                       (Jsonb(payload), *key))
+        return payload
+
+    result = run_extraction(passages, load_or_generate)
+    if not result["verified"]:
+        return result, "No supported suggestions were found. You can write your own practice question."
+    return result, None
+
+
+def save_extracted(db, key, result):
+    message = None
+    if result and result["raw"]:
+        if generation_state(db, key)["allowed"]:
+            passages = {row["ordinal"]: row for row in result["passages"]}
+            for proposal in result["verified"]:
+                add_candidate(db, key, proposal, passages[proposal.ordinal], origin="grok",
+                              model=result["raw"]["model"], pipeline=result["raw"]["pipeline"])
+        else:
+            message = "AI permission changed. You can write your own practice question."
+    db.execute("UPDATE source_imports SET generation=NULL WHERE owner=%s AND source_id=%s", key)
+    return message
+
+
 def process_one(db):
     job = claim(db)
     if not job:
         return job is not None
     key = (job["owner"], job["source_id"])
-    with db.transaction():
-        scope(db, job["owner"])
-        data = db.execute("""SELECT s.kind,s.passage,i.location,i.blob FROM sources s
-            JOIN source_imports i ON (s.owner,s.id)=(i.owner,i.source_id)
-            WHERE (s.owner,s.id)=(%s,%s)""", key).fetchone()
+    stage = job["stage"]
+    failure = None
+    message = None
     try:
-        parsed = parse_source(data)
-        failure = None
+        with db.transaction():
+            scope(db, job["owner"])
+            if not still_leased(db, key, job["token"]):
+                return True
+            if stage == "parse":
+                data = db.execute("""SELECT s.kind,s.passage,i.location,i.blob FROM sources s
+                    JOIN source_imports i ON (s.owner,s.id)=(i.owner,i.source_id)
+                    WHERE (s.owner,s.id)=(%s,%s)""", key).fetchone()
+            elif stage == "embed":
+                # Store each batch before yielding the job so retries only see unfinished passages.
+                data = db.execute("""SELECT ordinal,passage FROM source_chunks
+                    WHERE owner=%s AND source_id=%s
+                        AND (embedding IS NULL OR embedding_version IS DISTINCT FROM %s)
+                    ORDER BY ordinal LIMIT %s""", (*key, VERSION, INDEX_BATCH_SIZE + 1)).fetchall()
+                generate = db.execute("""SELECT generate FROM source_imports
+                    WHERE owner=%s AND source_id=%s""", key).fetchone()["generate"]
+            else:
+                data = db.execute("""SELECT c.ordinal,c.passage,c.start_offset,s.version AS source_version
+                    FROM source_chunks c JOIN sources s ON (c.owner,c.source_id)=(s.owner,s.id)
+                    WHERE c.owner=%s AND c.source_id=%s ORDER BY c.ordinal""", key).fetchall()
+        if stage == "parse":
+            result = parse_source(data)
+            save, next_stage = save_parsed, "embed"
+        elif stage == "embed":
+            result = build_embeddings(data[:INDEX_BATCH_SIZE])
+            save, next_stage = save_embeddings, "extract" if generate else "done"
+            if result is None:
+                message = "Keyword search is ready. Semantic indexing is disabled on this server."
+            elif len(data) > INDEX_BATCH_SIZE:
+                next_stage = "embed"
+        else:
+            result, message = extract(db, key, job["token"], data)
+            save, next_stage = save_extracted, "done"
+    except psycopg.Error:
+        raise
     except ImportFailure as error:
         failure = error
     except Exception:
@@ -99,9 +224,10 @@ def process_one(db):
                 available_at=now()+make_interval(secs=>%s) WHERE owner=%s AND source_id=%s""",
                 ("queued" if retry else "failed", str(failure), 2**job["attempts"], *key))
         else:
-            save_parsed(db, key, parsed)
-            db.execute("""UPDATE import_jobs SET stage='done',status='ready',attempts=0,token=NULL,
-                available_at=now(),version=version+1 WHERE owner=%s AND source_id=%s""", key)
+            message = save(db, key, result) or message
+            db.execute("""UPDATE import_jobs SET stage=%s,status=%s,attempts=0,token=NULL,
+                available_at=now(),version=version+1,message=%s WHERE owner=%s AND source_id=%s""",
+                (next_stage, "ready" if next_stage == "done" else "queued", message, *key))
     return True
 
 

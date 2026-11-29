@@ -42,9 +42,13 @@ def public_socket(host, port, timeout):
     for _, _, _, _, address in addresses:
         ip = ipaddress.ip_address(address[0])
         # Reject non-public, multicast and transition ranges before dialing any address.
-        if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_site_local
-                or (ip.version == 6 and (ip.ipv4_mapped or ip.sixtofour or ip.teredo
-                                        or ip in ipaddress.ip_network("64:ff9b::/96")))):
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            raise ImportFailure("Enter a public HTTP or HTTPS URL.")
+        if isinstance(ip, ipaddress.IPv6Address) and (
+            ip.is_site_local or ip.ipv4_mapped or ip.sixtofour or ip.teredo
+            or ip in ipaddress.ip_network("64:ff9b::/96")
+            or ip in ipaddress.ip_network("64:ff9b:1::/48")
+        ):
             raise ImportFailure("Enter a public HTTP or HTTPS URL.")
     last_error = None
     deadline = monotonic() + timeout
@@ -123,12 +127,12 @@ def pdf_pages(blob):
 
 
 def chunks(pages):
+    pages = [page.replace("\x00", "") for page in pages]
     if not any(page.strip() for page in pages):
         raise ImportFailure("No readable text was found. Paste the original text.")
     if sum(map(len, pages)) > MAX_TEXT:
         raise ImportFailure("This source contains too much text. Import a smaller section.")
     for page_number, page in enumerate(pages, 1):
-        page = page.replace("\x00", "")
         start = 0
         while start < len(page):
             end = min(start + CHUNK_SIZE, len(page))

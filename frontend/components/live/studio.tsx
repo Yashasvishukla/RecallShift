@@ -168,8 +168,13 @@ function Question({
             <h2>Reference answer</h2>
             <blockquote>{q.reference}</blockquote>
             <details>
-              <summary>Source · {q.title}</summary>
+              <summary>Source · {q.title}{q.page && " · Page " + q.page}</summary>
               <p className="answer">{q.passage}</p>
+              {q.source_id && q.ordinal !== null && (
+                <a href={"/sources/" + q.source_id + "#passage-" + q.ordinal} target="_blank" rel="noreferrer">
+                  Open source passage in a new tab
+                </a>
+              )}
             </details>
             <fieldset disabled={busy}>
               <legend>Self-rate your recall</legend>

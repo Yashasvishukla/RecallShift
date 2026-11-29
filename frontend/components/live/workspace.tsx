@@ -170,7 +170,9 @@ function History({ me, id }: { me: Me; id?: string }) {
               v{a.prompt_version} · Rubric v{a.rubric_version} · Source v
               {a.source_version} · {a.algorithm}
             </small>
-            <Link href={"/sources/" + a.item_id}>Revisit source</Link>
+            <Link href={"/sources/" + a.source_id + (a.chunk_ordinal === null ? "" : "#passage-" + a.chunk_ordinal)}>
+              Revisit source
+            </Link>
           </details>
         ))}
         <div className="links">
@@ -196,7 +198,7 @@ function History({ me, id }: { me: Me; id?: string }) {
 }
 
 function Private({ path }: { path: string }) {
-  const { value: me, ...state } = useResource<Me>("/me");
+  const { value: me, setValue: saveMe, ...state } = useResource<Me>("/me");
   useEffect(() => {
     const changed = (e: StorageEvent) => {
       if (e.key === "recallshift-account-change") location.replace("/login");
@@ -221,7 +223,7 @@ function Private({ path }: { path: string }) {
   if (path.startsWith("/revision/session/"))
     return <Studio id={path.split("/")[3]} me={me} />;
   if (path === "/settings" || path === "/onboarding")
-    return <Settings me={me} onboard={path === "/onboarding"} />;
+    return <Settings me={me} onboard={path === "/onboarding"} onSaved={saveMe} />;
   return <Today me={me} planner={path === "/revision"} />;
 }
 

@@ -135,7 +135,11 @@ export function Login() {
   );
 }
 
-export function Settings({ me, onboard }: { me: Me; onboard: boolean }) {
+export function Settings({ me, onboard, onSaved }: {
+  me: Me;
+  onboard: boolean;
+  onSaved: (settings: Me) => void;
+}) {
   const { run, busy, error } = useAction();
   const [saved, setSaved] = useState(false);
   return (
@@ -151,17 +155,21 @@ export function Settings({ me, onboard }: { me: Me; onboard: boolean }) {
             e.preventDefault();
             const data = new FormData(e.currentTarget);
             void run(async () => {
-              await api(
+              const settings = await api<Me>(
                 "/me",
                 "PUT",
                 {
                   budget: Number(data.get("budget")),
                   timezone: data.get("timezone"),
+                  ...(!onboard && { ai_processing: data.has("ai-processing") }),
                 },
                 me.id,
               );
               if (onboard) location.replace(destination());
-              else setSaved(true);
+              else {
+                onSaved(settings);
+                setSaved(true);
+              }
             });
           }}
         >
@@ -186,6 +194,15 @@ export function Settings({ me, onboard }: { me: Me; onboard: boolean }) {
                 : me.timezone
             }
           />
+          {!onboard && (
+            <>
+              <label className="check">
+                <input type="checkbox" name="ai-processing" defaultChecked={me.ai_processing} />
+                Allow Grok practice suggestions
+              </label>
+              <small>Choose which imports send selected passages to Grok. Turning this off revokes permission for pending suggestions.</small>
+            </>
+          )}
           <Button disabled={busy}>
             {onboard ? "Continue" : "Save preferences"}
           </Button>

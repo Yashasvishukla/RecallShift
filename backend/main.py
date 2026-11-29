@@ -9,16 +9,21 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fsrs import Card, Rating, Scheduler
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 
+from . import candidates, imports, progress, retrieval
 from .auth import DB, User, router
-from .imports import Note, Passage, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
+from .candidates import Decision
+from .imports import Note, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
 
 app = FastAPI(title="RecallShift", docs_url=None, redoc_url=None)
 app.include_router(router)
+app.include_router(progress.router)
+app.include_router(retrieval.router)
+app.include_router(candidates.router)
+app.include_router(imports.router)
 scheduler = Scheduler(enable_fuzzing=False)
 ALGORITHM = "py-fsrs/6.3.0"
-Prompt = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
 @app.exception_handler(RequestValidationError)
@@ -73,27 +78,26 @@ def library(user: User, db: DB, offset: Annotated[int, Field(ge=0)] = 0):
 
 @app.get("/sources/{id}")
 def source(id: UUID, user: User, db: DB):
-    row = required(db.execute("""SELECT s.id,s.title,s.passage,s.kind,s.decision,s.created_at,s.version,
+    row = required(db.execute("""SELECT s.id,s.title,CASE WHEN s.kind='note' THEN s.passage ELSE '' END AS passage,
+        s.kind,s.decision,s.created_at,s.version,
         i.prompt,i.reference,i.due_at,m.location,m.final_url FROM sources s
-        LEFT JOIN items i USING(owner,id)
+        LEFT JOIN items i ON (s.owner,s.id)=(i.owner,i.id) AND i.chunk_ordinal IS NULL
         LEFT JOIN source_imports m ON (s.owner,s.id)=(m.owner,m.source_id)
         WHERE s.owner=%s AND s.id=%s""", (user, id)).fetchone())
     if row["kind"] != "note":
         row["job"] = job_status(db, user, id)
+        row["candidates"] = candidates.candidate_list(db, (user, id))
         row["chunks"] = db.execute("""SELECT ordinal,page,start_offset,end_offset,passage FROM source_chunks
             WHERE owner=%s AND source_id=%s ORDER BY ordinal""", (user, id)).fetchall()
     return row
 
 
-class Decision(BaseModel):
-    decision: Literal["approved", "rejected"]
-    version: int
-    prompt: Prompt | None = None
-    reference: Passage | None = None
-
-
 @app.post("/sources/{id}/decisions")
 def decide(id: UUID, data: Decision, user: User, db: DB):
+    if data.candidate_id:
+        return candidates.decide_candidate(db, (user, id), data)
+    if data.reference is not None:
+        data.reference = data.reference.strip()
     row = required(db.execute("SELECT * FROM sources WHERE owner=%s AND id=%s FOR UPDATE",
                               (user, id)).fetchone())
     if row["kind"] != "note":
@@ -110,9 +114,9 @@ def decide(id: UUID, data: Decision, user: User, db: DB):
         if not data.prompt or not data.reference or data.reference not in row["passage"]:
             raise HTTPException(422, "Enter a question and quote its answer from the passage.")
         card = Card()
-        db.execute("""INSERT INTO items(owner,id,prompt,reference,state,due_at)
-            VALUES (%s,%s,%s,%s,%s,%s)""",
-            (user, id, data.prompt, data.reference, Jsonb(card.to_dict()), card.due))
+        db.execute("""INSERT INTO items(owner,id,source_id,prompt,reference,state,due_at)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            (user, id, id, data.prompt, data.reference, Jsonb(card.to_dict()), card.due))
     db.execute("UPDATE sources SET decision=%s,version=version+1 WHERE owner=%s AND id=%s",
                (data.decision, user, id))
     return source(id, user, db)
@@ -120,7 +124,7 @@ def decide(id: UUID, data: Decision, user: User, db: DB):
 
 def due_items(user, db, budget):
     return db.execute("""SELECT i.id,i.revision,s.title,i.due_at FROM items i
-        JOIN sources s USING(owner,id) WHERE i.owner=%s AND i.due_at<=now()
+        JOIN sources s ON (i.owner,i.source_id)=(s.owner,s.id) WHERE i.owner=%s AND i.due_at<=now()
         ORDER BY i.due_at,i.id LIMIT %s""", (user, budget)).fetchall()
 
 
@@ -170,8 +174,14 @@ def session(id: UUID, user: User, db: DB):
         item = row["queue"][row["cursor"]]
         result["question"] = db.execute("""SELECT i.id,i.prompt,s.title,
             CASE WHEN %s THEN i.reference END AS reference,
-            CASE WHEN %s THEN s.passage END AS passage FROM items i JOIN sources s USING(owner,id)
-            WHERE i.owner=%s AND i.id=%s""", (result["revealed"], result["revealed"], user, item["id"])).fetchone()
+            CASE WHEN v.revealed THEN coalesce(c.passage,s.passage) END AS passage,
+            CASE WHEN v.revealed THEN i.source_id END AS source_id,
+            CASE WHEN v.revealed THEN c.ordinal END AS ordinal,
+            CASE WHEN v.revealed AND s.kind='pdf' THEN c.page END AS page
+            FROM items i JOIN sources s ON (i.owner,i.source_id)=(s.owner,s.id)
+            LEFT JOIN source_chunks c ON (c.owner,c.source_id,c.ordinal)=(i.owner,i.source_id,i.chunk_ordinal)
+            CROSS JOIN (SELECT %s::boolean AS revealed) v WHERE i.owner=%s AND i.id=%s""",
+            (result["revealed"], result["revealed"], user, item["id"])).fetchone()
         result["question"].update(revision=item["revision"], prompt_version=1)
     return result
 
@@ -245,8 +255,8 @@ def rate(id: UUID, data: Review, user: User, db: DB):
     receipt = db.execute("""INSERT INTO attempts(owner,key,payload_hash,session_id,position,item_id,
         prompt_version,rubric_version,source_version,prompt,reference,answer,missed,revealed_at,
         reviewed_at,rating,algorithm,parameters,prior_state,next_state,due_at)
-        VALUES (%s,%s,%s,%s,%s,%s,1,1,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING key,due_at""",
-        (user, data.key, checksum, id, data.cursor, item["id"], item["prompt"], item["reference"],
+        VALUES (%s,%s,%s,%s,%s,%s,1,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING key,due_at""",
+        (user, data.key, checksum, id, data.cursor, item["id"], item["source_version"], item["prompt"], item["reference"],
          row["answer"], row["missed"], row["revealed_at"], reviewed, data.rating, ALGORITHM,
          Jsonb(scheduler.to_dict()), Jsonb(item["state"]), Jsonb(after.to_dict()), after.due)).fetchone()
     db.execute("UPDATE items SET state=%s,revision=revision+1,due_at=%s WHERE owner=%s AND id=%s",
@@ -262,8 +272,10 @@ def rate(id: UUID, data: Review, user: User, db: DB):
 def history(user: User, db: DB, session_id: UUID | None = None, offset: Annotated[int, Field(ge=0)] = 0):
     if session_id:
         load_session(user, session_id, db)
-    return db.execute("""SELECT key,session_id,item_id,prompt,reference,answer,missed,rating,origin,
-        revealed_at,reviewed_at,due_at,prompt_version,rubric_version,source_version,algorithm
-        FROM attempts WHERE owner=%s AND (%s::uuid IS NULL OR session_id=%s)
-        ORDER BY reviewed_at DESC,key LIMIT 100 OFFSET %s""",
+    return db.execute("""SELECT a.key,a.session_id,a.item_id,a.prompt,a.reference,a.answer,a.missed,a.rating,a.origin,
+        a.revealed_at,a.reviewed_at,a.due_at,a.prompt_version,a.rubric_version,a.source_version,a.algorithm,
+        i.source_id,i.chunk_ordinal
+        FROM attempts a JOIN items i ON (a.owner,a.item_id)=(i.owner,i.id)
+        WHERE a.owner=%s AND (%s::uuid IS NULL OR a.session_id=%s)
+        ORDER BY a.reviewed_at DESC,a.key LIMIT 100 OFFSET %s""",
         (user, session_id, session_id, offset)).fetchall()
