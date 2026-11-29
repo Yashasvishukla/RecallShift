@@ -7,11 +7,44 @@ export type Me = {
   username: string;
   budget: number;
   timezone: string;
+  ai_processing: boolean;
+};
+export type ImportStatus = {
+  id: string;
+  stage: "parse" | "embed" | "extract" | "done";
+  status: "queued" | "running" | "ready" | "failed" | "cancelled";
+  version: number;
+  message: string | null;
+};
+export type SourceKind = "note" | "text" | "url" | "pdf";
+export type SourceChunk = {
+  ordinal: number;
+  page: number;
+  start_offset: number;
+  end_offset: number;
+  passage: string;
+};
+export type Candidate = {
+  id: string;
+  ordinal: number;
+  source_version: number;
+  origin: "manual" | "grok";
+  model: string | null;
+  prompt: string;
+  reference: string;
+  decision: "pending" | "approved" | "rejected";
+  version: number;
 };
 export type Note = {
   id: string;
   title: string;
   passage: string;
+  kind: SourceKind;
+  location: string | null;
+  final_url: string | null;
+  job?: ImportStatus;
+  chunks?: SourceChunk[];
+  candidates?: Candidate[];
   decision: string;
   version: number;
   prompt: string | null;
@@ -33,6 +66,9 @@ type Question = {
   prompt_version: number;
   reference: string | null;
   passage: string | null;
+  source_id: string | null;
+  page: number | null;
+  ordinal: number | null;
 };
 export type Session = {
   id: string;
@@ -49,6 +85,8 @@ export type Session = {
 export type Attempt = {
   key: string;
   item_id: string;
+  source_id: string;
+  chunk_ordinal: number | null;
   prompt: string;
   reference: string;
   answer: string;

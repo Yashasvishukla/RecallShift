@@ -1,0 +1,35 @@
+services:
+  api:
+    environment:
+      QWEN_EMBEDDINGS_URL: http://embeddings:8148
+    depends_on:
+      embeddings:
+        condition: service_healthy
+
+  worker:
+    environment:
+      QWEN_EMBEDDINGS_URL: http://embeddings:8148
+    depends_on:
+      embeddings:
+        condition: service_healthy
+
+  embeddings:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+      target: embeddings
+    environment:
+      HF_HOME: /home/recallshift/.cache/huggingface
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - model_cache:/home/recallshift/.cache/huggingface
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8148), 2).close()"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20m
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  model_cache:

@@ -4,46 +4,95 @@ import Link from "next/link";
 import { BookOpen } from "lucide-react";
 import { Action, Panel, Title } from "../common";
 import { Button } from "../ui/button";
-import { api, date, Me, Note, useAction, useResource, Waiting } from "./client";
+import { api, date, ImportStatus, Me, Note, SourceKind, useAction, useResource, Waiting } from "./client";
+
+import { ImportedSource } from "./imports";
+import { LibrarySearch } from "./search";
+
+function readPdf(file: File) {
+  if (!file.size || file.size > 5 * 1024 * 1024) {
+    throw new Error("Choose a PDF of 5 MiB or smaller.");
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+    reader.onerror = () => reject(new Error("The file could not be read. Choose it again."));
+    reader.readAsDataURL(file);
+  });
+}
 
 export function Capture({ me }: { me: Me }) {
   const key = useRef("");
+  const [kind, setKind] = useState<SourceKind>("note");
   const { busy, run, error } = useAction();
   return (
     <>
-      <Title category="Library" title="Add a private note">
-        Save a passage you want to remember. You can approve a practice question
-        next.
-      </Title>
-      <Panel title="Source passage">
+      <Title category="Library" title={kind === "note" ? "Add a private note" : "Add a private source"} />
+      <Panel title="Source material">
         <form
+          onChange={() => { key.current = ""; }}
           onSubmit={(e) => {
             e.preventDefault();
-            const data = Object.fromEntries(new FormData(e.currentTarget));
+            const data = new FormData(e.currentTarget);
             void run(async () => {
               key.current ||= crypto.randomUUID();
-              const note = await api<Note>(
+              const file = data.get("pdf");
+              const source = await api<{ id: string }>(
                 "/sources",
                 "POST",
-                { ...data, id: key.current },
+                {
+                  id: key.current,
+                  kind,
+                  title: data.get("title"),
+                  generate: data.has("generate"),
+                  ...(kind === "url" && { url: data.get("url") }),
+                  ...((kind === "note" || kind === "text") && { passage: data.get("passage") }),
+                  ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
+                },
                 me.id,
               );
-              location.assign("/sources/" + note.id);
+              location.assign("/sources/" + source.id);
             });
           }}
         >
+          <label htmlFor="source-kind">Source type</label>
+          <select id="source-kind" value={kind} disabled={busy}
+            onChange={(event) => {
+              setKind(event.target.value as SourceKind);
+              key.current = "";
+            }}>
+            <option value="note">Write a note</option>
+            <option value="text">Import pasted text</option>
+            <option value="url">Import a public URL</option>
+            <option value="pdf">Upload a PDF</option>
+          </select>
           <label htmlFor="title">Title</label>
-          <input id="title" name="title" required maxLength={180} />
-          <label htmlFor="passage">Passage</label>
-          <textarea
-            id="passage"
-            name="passage"
-            required
-            rows={8}
-            maxLength={32000}
-          />
+          <input id="title" name="title" required maxLength={180} disabled={busy} />
+          {kind === "url" ? (
+            <>
+              <label htmlFor="source-url">Public URL</label>
+              <input id="source-url" name="url" type="url" required maxLength={2048} disabled={busy} />
+            </>
+          ) : kind === "pdf" ? (
+            <>
+              <label htmlFor="source-pdf">PDF file</label>
+              <small>Choose a text-based PDF up to 5 MiB and 60 pages.</small>
+              <input id="source-pdf" name="pdf" type="file" accept=".pdf,application/pdf" required disabled={busy} />
+            </>
+          ) : (
+            <>
+              <label htmlFor="passage">Passage</label>
+              <textarea id="passage" name="passage" required rows={8} maxLength={32000} disabled={busy} />
+            </>
+          )}
+          {kind !== "note" && me.ai_processing && (
+            <label className="check">
+              <input name="generate" type="checkbox" disabled={busy} />
+              Send selected passages to Grok to suggest practice questions
+            </label>
+          )}
           {error}
-          <Button disabled={busy}>{busy ? "Saving…" : "Save note"}</Button>
+          <Button disabled={busy}>{busy ? "Saving…" : kind === "note" ? "Save note" : "Start import"}</Button>
         </form>
       </Panel>
     </>
@@ -58,6 +107,8 @@ export function Source({ me, id }: { me: Me; id: string }) {
   } = useResource<Note>("/sources/" + id, me.id);
   const { busy, run, error } = useAction();
   if (!note) return <Waiting {...state} />;
+  if (note.kind !== "note" && note.job)
+    return <ImportedSource key={note.id} me={me} note={note} job={note.job} setNote={setValue} />;
   async function decide(decision: string, fields = {}) {
     const saved = await api<Note>(
       "/sources/" + id + "/decisions",
@@ -138,15 +189,17 @@ export function Source({ me, id }: { me: Me; id: string }) {
 
 export function Library({ me }: { me: Me }) {
   const [page, setPage] = useState(0);
+  const [searching, setSearching] = useState(false);
   const { value: notes, ...state } = useResource<
-    Pick<Note, "id" | "title" | "decision">[]
+    (Pick<Note, "id" | "title" | "decision" | "kind"> & { import_status: ImportStatus["status"] | null })[]
   >("/sources?offset=" + page * 50, me.id);
   return (
     <>
       <Title category="Private sources" title="Your library" />
-      <Panel
-        title="Saved notes"
-        action={<Link href="/knowledge/new">Add a note</Link>}
+      <LibrarySearch me={me} onQuery={setSearching} />
+      {!searching && <Panel
+        title="Saved sources"
+        action={<Link href="/knowledge/new">Add a source</Link>}
       >
         {!notes ? (
           <Waiting {...state} />
@@ -167,9 +220,9 @@ export function Library({ me }: { me: Me }) {
                 <span className="grow">
                   <strong>{n.title}</strong>
                   <small>
-                    {n.decision === "pending"
-                      ? "Awaiting your approval"
-                      : n.decision}
+                    {n.import_status
+                      ? n.import_status === "ready" ? "Ready to review" : n.import_status
+                      : n.decision === "pending" ? "Awaiting your approval" : n.decision}
                   </small>
                 </span>
               </Link>
@@ -188,7 +241,7 @@ export function Library({ me }: { me: Me }) {
             </div>
           </>
         )}
-      </Panel>
+      </Panel>}
     </>
   );
 }

@@ -562,6 +562,18 @@ select {
 textarea {
   resize: vertical;
 }
+.check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.check input {
+  width: 1.15rem;
+  height: 1.15rem;
+  min-height: 0;
+  flex: none;
+  accent-color: var(--green);
+}
 .searchbox {
   display: flex;
   align-items: center;

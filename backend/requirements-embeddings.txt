@@ -1,0 +1,4 @@
+-r requirements.txt
+sentence-transformers==5.2.3
+transformers==4.57.6
+huggingface-hub==0.36.2
