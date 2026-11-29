@@ -10,6 +10,7 @@ import {
   date,
   Me,
   Plan,
+  practiceLabels,
   useAction,
   useResource,
   Waiting,
@@ -17,6 +18,7 @@ import {
 import { Login, Settings } from "./account";
 import { Capture, Library, Source } from "./notes";
 import { Studio } from "./studio";
+import { ConnectionDetail, Connections, ProposeConnection } from "./connections";
 
 function Today({ me, planner }: { me: Me; planner: boolean }) {
   const { value: p, ...state } = useResource<Plan>("/revision/plan", me.id);
@@ -48,7 +50,7 @@ function Today({ me, planner }: { me: Me; planner: boolean }) {
           <p>
             {size
               ? size +
-                " recall question" +
+                " question" +
                 (size === 1 ? "" : "s") +
                 " · About " +
                 size +
@@ -109,9 +111,7 @@ function Today({ me, planner }: { me: Me; planner: boolean }) {
               <div className="grow">
                 <strong>{i.title}</strong>
                 <small>
-                  {i.revision
-                    ? "Scheduled review"
-                    : "First recall after approval"}
+                  {practiceLabels[i.mode]} · {i.reason}
                 </small>
               </div>
             </div>
@@ -123,8 +123,7 @@ function Today({ me, planner }: { me: Me; planner: boolean }) {
         </Panel>
         <Panel title="Practice budget">
           <p>
-            {p.budget} minutes per session, with one minute estimated per recall
-            question.
+            {p.budget} minutes per session, with one minute estimated per question.
           </p>
           <Link href="/settings">Adjust budget</Link>
         </Panel>
@@ -147,7 +146,8 @@ function History({ me, id }: { me: Me; id?: string }) {
         title={id ? "Session results" : "Review history"}
       >
         {id
-          ? attempts.length + " completed · Self-rated recall"
+          ? attempts.length + " completed · Self-rated " +
+            (attempts.every((a) => a.practice_mode === "recall") ? "recall" : "practice")
           : "Your saved answers and their next review dates."}
       </Title>
       <Panel title="Recorded attempts">
@@ -155,7 +155,7 @@ function History({ me, id }: { me: Me; id?: string }) {
         {attempts.map((a) => (
           <details key={a.key}>
             <summary>
-              {a.prompt} · {a.rating}
+              {practiceLabels[a.practice_mode]} · {a.prompt} · {a.rating}
             </summary>
             <p>
               Reviewed {date(a.reviewed_at, me)} · Next due {date(a.due_at, me)}{" "}
@@ -167,12 +167,13 @@ function History({ me, id }: { me: Me; id?: string }) {
             <blockquote>{a.reference}</blockquote>
             <small>
               Self-rated · Reference revealed {date(a.revealed_at, me)} · Prompt
-              v{a.prompt_version} · Rubric v{a.rubric_version} · Source v
-              {a.source_version} · {a.algorithm}
+              v{a.prompt_version} · Rubric v{a.rubric_version}
+              {!a.connection_id && " · Source v" + a.source_version} · {a.algorithm}
             </small>
-            <Link href={"/sources/" + a.source_id + (a.chunk_ordinal === null ? "" : "#passage-" + a.chunk_ordinal)}>
-              Revisit source
-            </Link>
+            {a.connection_id ? <Link href={"/connections/" + a.connection_id}>Revisit connection and evidence</Link>
+              : <Link href={"/sources/" + a.source_id + (a.chunk_ordinal === null ? "" : "#passage-" + a.chunk_ordinal)}>
+                  Revisit source
+                </Link>}
           </details>
         ))}
         <div className="links">
@@ -216,6 +217,10 @@ function Private({ path }: { path: string }) {
   if (!me) return <Waiting {...state} />;
   if (path === "/knowledge/new") return <Capture me={me} />;
   if (path === "/knowledge") return <Library me={me} />;
+  if (path === "/graph") return <Connections me={me} graph />;
+  if (path === "/connections") return <Connections me={me} />;
+  if (path === "/connections/new") return <ProposeConnection me={me} />;
+  if (path.startsWith("/connections/")) return <ConnectionDetail id={path.split("/")[2]} me={me} />;
   if (path.startsWith("/sources/"))
     return <Source id={path.split("/")[2]} me={me} />;
   if (path === "/revision/history" || path.endsWith("/results"))

@@ -904,3 +904,18 @@ dialog .close {
 main h1, main h2, main h3, main strong, main summary, main code {
   overflow-wrap: anywhere;
 }
+.connectionform fieldset,
+.conceptpicker {
+  min-width: 0;
+  margin-block: 1rem;
+}
+.connectionform > .split {
+  align-items: start;
+}
+.conceptpicker input {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.connectionmatrix {
+  overflow-wrap: anywhere;
+}

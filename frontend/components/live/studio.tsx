@@ -6,11 +6,13 @@ import {
   api,
   date,
   Me,
+  practiceLabels,
   Session,
   useAction,
   useResource,
   Waiting,
 } from "./client";
+import { EvidencePassages } from "./connections";
 
 type Rating = "Again" | "Hard" | "Good" | "Easy";
 type Change = "save" | "pause" | "resume" | "reveal" | "miss";
@@ -145,7 +147,7 @@ function Question({
     <>
       <div className="studiotop">
         <span>
-          Recall · {s.cursor + 1} of {s.total}
+          {practiceLabels[q.mode]} · {s.cursor + 1} of {s.total}
         </span>
         <Button
           variant="secondary"
@@ -157,7 +159,7 @@ function Question({
       </div>
       <progress aria-label="Session progress" value={s.cursor} max={s.total} />
       <section className="studio" aria-busy={busy}>
-        <p className="eyebrow">Unaided recall</p>
+        <p className="eyebrow">Unaided practice</p>
         <h1 ref={heading} tabIndex={-1}>
           {q.prompt}
         </h1>
@@ -165,9 +167,9 @@ function Question({
           <>
             <h2>Your answer</h2>
             <p className="answer">{s.missed ? "Couldn’t recall" : s.answer}</p>
-            <h2>Reference answer</h2>
-            <blockquote>{q.reference}</blockquote>
-            <details>
+            <h2>{q.mode === "apply" ? "Decision rubric" : "Reference answer"}</h2>
+            <blockquote className="answer">{q.reference}</blockquote>
+            {q.evidence.length ? <EvidencePassages evidence={q.evidence} newTab /> : <details>
               <summary>Source · {q.title}{q.page && " · Page " + q.page}</summary>
               <p className="answer">{q.passage}</p>
               {q.source_id && q.ordinal !== null && (
@@ -175,9 +177,9 @@ function Question({
                   Open source passage in a new tab
                 </a>
               )}
-            </details>
+            </details>}
             <fieldset disabled={busy}>
-              <legend>Self-rate your recall</legend>
+              <legend>{q.mode === "recall" ? "Self-rate your recall" : "Self-rate your answer"}</legend>
               <div className="links">
                 {(["Again", "Hard", "Good", "Easy"] as const).map((r) => (
                   <Button

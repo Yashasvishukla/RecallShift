@@ -2,6 +2,8 @@
 
 RecallShift takes a learner from private source material to an approved recall question and the next FSRS due date. Phase 2 adds background imports, passage search, and optional Grok suggestions with human review. A manually written note can still go straight to question approval. The practice budget estimates one minute per question.
 
+Approve questions from two sources, then choose **Connections** to keep a relationship and practice it. Add a contrast to practice applying the comparison to new scenarios.
+
 ## Run locally with Docker
 
 From the RecallShift directory, start Docker Desktop or a Docker Engine with Compose v2. Copy the example environment file on first setup and choose three local database passwords.
@@ -50,6 +52,7 @@ CREATE DATABASE recallshift;
 \connect recallshift
 \i backend/001_daily_practice.sql
 \i backend/002_source_grounding.sql
+\i backend/003_connections_and_transfer.sql
 ```
 
 On an existing Phase 1 database, create the worker login and apply only `002_source_grounding.sql`.

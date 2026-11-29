@@ -7,13 +7,16 @@ const fixed = [
   "/revision",
   "/knowledge",
   "/knowledge/new",
+  "/connections",
+  "/connections/new",
+  "/graph",
   "/settings",
   "/onboarding",
   "/revision/history",
 ];
 const uuid = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
 const record = new RegExp(
-  "^/(?:sources/" + uuid + "|revision/session/" + uuid + "(?:/results)?)$",
+  "^/(?:(?:sources|connections)/" + uuid + "|revision/session/" + uuid + "(?:/results)?)$",
 );
 
 export default async function Page({
