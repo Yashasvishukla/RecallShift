@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { Panel } from "../common";
+import { Panel, Title } from "../common";
 import { Button } from "../ui/button";
 import { Me, SourceKind, useResource, Waiting } from "./client";
 
@@ -20,19 +20,32 @@ type Response = {
 };
 type Query = { q: string; kind: string };
 
-export function LibrarySearch({ me, onQuery }: { me: Me; onQuery: (active: boolean) => void }) {
+export function Search({ me }: { me: Me }) {
+  return (
+    <>
+      <Title category="Library" title="Search workspace" />
+      <LibrarySearch me={me} focus />
+    </>
+  );
+}
+
+export function LibrarySearch({ me, onQuery, focus = false }: {
+  me: Me;
+  onQuery?: (active: boolean) => void;
+  focus?: boolean;
+}) {
   const [query, setQuery] = useState<Query | null>(null);
   return (
     <Panel title="Search your sources">
-      <form onSubmit={(event) => {
+      <form role="search" aria-label="Search your sources" onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
         const q = String(data.get("q") ?? "").trim();
         setQuery(q ? { q, kind: String(data.get("kind")) } : null);
-        onQuery(Boolean(q));
+        onQuery?.(Boolean(q));
       }}>
         <label htmlFor="library-query">Search terms or question</label>
-        <input id="library-query" name="q" type="search" maxLength={300} />
+        <input id="library-query" name="q" type="search" maxLength={300} autoFocus={focus} />
         <label htmlFor="library-kind">Source type</label>
         <select id="library-kind" name="kind">
           <option value="">All sources</option>
@@ -56,8 +69,10 @@ function SearchMatches({ me, query }: { me: Me; query: Query }) {
   if (!value) return <Waiting {...state} />;
   return (
     <>
-      <p role="status">{value.mode === "hybrid" ? "Keyword and semantic search" : "Keyword search"}</p>
-      {!value.items.length && <p>No sources matched your search.</p>}
+      <p role="status">
+        {value.items.length === 0 ? "No sources matched your search." :
+          `${value.items.length} shown · ${value.mode === "hybrid" ? "Keyword and semantic search" : "Keyword search"}`}
+      </p>
       {value.items.map((item) => (
         <Link key={item.id} className="row"
           href={"/sources/" + item.id + (item.ordinal === null ? "" : "#passage-" + item.ordinal)}>

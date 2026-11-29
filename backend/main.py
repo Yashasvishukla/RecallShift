@@ -1,6 +1,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone
+from time import monotonic
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -11,7 +12,7 @@ from fsrs import Card, Rating, Scheduler
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import candidates, connections, imports, planning, progress, retrieval
+from . import candidates, connections, imports, operations, planning, progress, retrieval
 from .auth import DB, User, router
 from .candidates import Decision
 from .imports import Note, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
@@ -23,6 +24,7 @@ app.include_router(retrieval.router)
 app.include_router(candidates.router)
 app.include_router(connections.router)
 app.include_router(imports.router)
+app.include_router(operations.router)
 scheduler = Scheduler(enable_fuzzing=False)
 ALGORITHM = "py-fsrs/6.3.0"
 
@@ -34,12 +36,24 @@ async def invalid_input(_request: Request, _error: RequestValidationError):
 
 @app.middleware("http")
 async def private_requests(request: Request, call_next):
-    # HTML forms cannot set this header. Cross-origin scripts have no CORS grant.
-    if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("x-recallshift") != "1":
-        return JSONResponse({"detail": "Use the RecallShift workspace."}, status_code=403)
-    response = await call_next(request)
-    response.headers["Cache-Control"] = "private, no-store"
-    return response
+    started = monotonic()
+    status = 500
+    try:
+        # HTML forms cannot set this header. Cross-origin scripts have no CORS grant.
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("x-recallshift") != "1":
+            response = JSONResponse({"detail": "Use the RecallShift workspace."}, status_code=403)
+        else:
+            response = await call_next(request)
+        status = response.status_code
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
+    finally:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        if route not in {"/health/live", "/health/ready"}:
+            method = request.method if request.method in {"GET", "HEAD", "POST", "PUT",
+                                                         "PATCH", "DELETE", "OPTIONS"} else "other"
+            operations.emit(operations.request_logger, "api_response", route=route, method=method,
+                            status=status, elapsed_ms=round((monotonic() - started) * 1000, 2))
 
 
 def required(row):

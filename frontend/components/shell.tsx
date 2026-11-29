@@ -54,12 +54,14 @@ export function Shell({
     const shortcut = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        router.push(live ? "/knowledge" : "/search");
+        menu.current?.close();
+        if (live && path === "/search") document.getElementById("library-query")?.focus();
+        else router.push("/search");
       }
     };
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
-  }, [router, live]);
+  }, [router, live, path]);
   const destinations = live
     ? [
         ...nav.slice(0, 5),
@@ -153,17 +155,17 @@ export function Shell({
             </strong>
           </span>
           <div className="toptools">
-            {!live && (
-              <Link
-                className="searchlink"
-                aria-label="Search workspace"
-                href="/search"
-              >
-                <Search size={17} />
-                <span>Search</span>
-                <kbd>⌘ / Ctrl K</kbd>
-              </Link>
-            )}
+            <Link
+              className="searchlink"
+              aria-label="Search workspace"
+              aria-current={path === "/search" ? "page" : undefined}
+              aria-keyshortcuts="Control+K Meta+K"
+              href="/search"
+            >
+              <Search size={17} />
+              <span>Search</span>
+              <kbd>⌘ / Ctrl K</kbd>
+            </Link>
             <Link className="add" href="/knowledge/new">
               <Plus size={17} />
               Add knowledge

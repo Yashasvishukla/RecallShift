@@ -15,8 +15,9 @@ router = APIRouter()
 COOKIE = "recallshift_session"
 
 
-def connect():
-    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row, options="-c timezone=UTC")
+def connect(*, timeout=0):
+    return psycopg.connect(os.environ["DATABASE_URL"], row_factory=dict_row,
+                           options="-c timezone=UTC", connect_timeout=timeout)
 
 
 def connection():

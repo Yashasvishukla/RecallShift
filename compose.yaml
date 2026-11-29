@@ -43,13 +43,14 @@ services:
       PGHOST: db
       PGUSER: recallshift_app
       PGPASSWORD: ${APP_DB_PASSWORD:?Copy .env.example to .env}
-      COOKIE_SECURE: "false"
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
       GRAPH_PRIORITY_EXPERIMENT: ${GRAPH_PRIORITY_EXPERIMENT:-false}
+      MAX_ACTIVE_IMPORTS: ${MAX_ACTIVE_IMPORTS:-10}
     depends_on:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8147), 2).close()"]
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8147/health/ready', timeout=3).close()"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -69,6 +70,7 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    stop_grace_period: 190s
 
   web:
     build:

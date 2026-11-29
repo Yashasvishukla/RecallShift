@@ -8,7 +8,7 @@ function destination() {
   const next = new URLSearchParams(location.search).get("next");
   if (
     next &&
-    /^\/(dashboard|knowledge|revision|sources|connections|graph|settings|onboarding)(\/|$)/.test(
+    /^\/(dashboard|knowledge|revision|sources|connections|graph|search|settings|onboarding)(\/|$)/.test(
       next,
     )
   ) {
