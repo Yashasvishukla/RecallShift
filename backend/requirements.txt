@@ -1,0 +1,6 @@
+fastapi==0.123.10
+uvicorn==0.40.0
+psycopg[binary]==3.3.3
+fsrs==6.3.0
+beautifulsoup4==4.14.3
+PyMuPDF==1.26.7
