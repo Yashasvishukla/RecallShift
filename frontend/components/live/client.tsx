@@ -51,11 +51,23 @@ export type Note = {
   reference: string | null;
   due_at: string | null;
 };
+export const practiceLabels = { recall: "Recall", connect: "Connect", apply: "Apply" };
+type PracticeMode = keyof typeof practiceLabels;
+export type Evidence = {
+  id: string;
+  source_id: string;
+  source_version: number;
+  title: string;
+  prompt: string;
+  quote: string;
+  ordinal: number | null;
+  page: number | null;
+};
 export type Plan = {
   budget: number;
   due_count: number;
   next_due: string | null;
-  items: { id: string; title: string; revision: number }[];
+  items: { id: string; title: string; mode: PracticeMode; reason: string }[];
   session: { id: string; status: string; cursor: number; total: number } | null;
 };
 type Question = {
@@ -69,6 +81,9 @@ type Question = {
   source_id: string | null;
   page: number | null;
   ordinal: number | null;
+  mode: PracticeMode;
+  reason: string | null;
+  evidence: Evidence[];
 };
 export type Session = {
   id: string;
@@ -85,7 +100,9 @@ export type Session = {
 export type Attempt = {
   key: string;
   item_id: string;
-  source_id: string;
+  source_id: string | null;
+  connection_id: string | null;
+  practice_mode: PracticeMode;
   chunk_ordinal: number | null;
   prompt: string;
   reference: string;

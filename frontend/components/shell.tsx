@@ -62,7 +62,7 @@ export function Shell({
   }, [router, live]);
   const destinations = live
     ? [
-        ...nav.slice(0, 3),
+        ...nav.slice(0, 5),
         { path: "/revision/history", name: "Review history", icon: BookOpen },
       ]
     : nav;
@@ -72,7 +72,7 @@ export function Shell({
       <nav aria-label="Workspace">
         {destinations.map((n) => (
           <Link
-            aria-current={path === n.path ? "page" : undefined}
+            aria-current={path === n.path || (n.path === "/connections" && path.startsWith("/connections/")) ? "page" : undefined}
             key={n.path}
             href={n.path}
           >
@@ -148,7 +148,8 @@ export function Shell({
             Workspace <span>/</span>{" "}
             <strong>
               {routeTitles[path] ||
-                (path.startsWith("/sources/") ? "Source" : "Revision")}
+                (path.startsWith("/sources/") ? "Source" :
+                  path.startsWith("/connections/") ? "Connection" : "Revision")}
             </strong>
           </span>
           <div className="toptools">

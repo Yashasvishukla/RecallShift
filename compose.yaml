@@ -44,6 +44,7 @@ services:
       PGUSER: recallshift_app
       PGPASSWORD: ${APP_DB_PASSWORD:?Copy .env.example to .env}
       COOKIE_SECURE: "false"
+      GRAPH_PRIORITY_EXPERIMENT: ${GRAPH_PRIORITY_EXPERIMENT:-false}
     depends_on:
       migrate:
         condition: service_completed_successfully
