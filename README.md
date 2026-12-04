@@ -1,6 +1,6 @@
 # RecallShift
 
-RecallShift is a private study workspace that turns notes, public web pages, and text-based PDFs into practice questions backed by the original passages. Review them on a spaced-repetition schedule, connect related concepts, and practice applying them to new scenarios.
+RecallShift turns notes, public web pages, and text-based PDFs into practice questions backed by the original passages. Review with spaced repetition, connect related concepts, and practice applying them to new scenarios.
 
 ## Quick start
 
