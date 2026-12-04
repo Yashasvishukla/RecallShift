@@ -7,6 +7,7 @@ from .embeddings import VERSION, EmbeddingUnavailable, embed
 
 router = APIRouter()
 CANDIDATES = 100
+EXACT_CHUNKS = 2000
 SourceKind = Literal["note", "text", "url", "pdf"]
 
 
@@ -32,15 +33,27 @@ def lexical(db, owner, kind, query):
 
 
 def semantic(db, owner, kind, vector):
-    return db.execute("""WITH best AS (
-        SELECT DISTINCT ON (s.id) s.id,s.title,s.kind,c.ordinal,c.page,c.passage,
+    passages = """SELECT s.id,s.title,s.kind,c.ordinal,c.page,c.passage,
             c.embedding <=> %s::vector AS distance
         FROM source_chunks c JOIN sources s ON (c.owner,c.source_id)=(s.owner,s.id)
         WHERE c.owner=%s AND s.kind LIKE %s AND c.embedding_version=%s AND c.embedding IS NOT NULL
-        ORDER BY s.id,distance,c.ordinal
-    )
-    SELECT id,title,kind,ordinal,page,passage FROM best ORDER BY distance,id LIMIT %s""",
-    (vector, owner, kind, VERSION, CANDIDATES)).fetchall()
+    """
+    args = (vector, owner, kind, VERSION)
+    best = """SELECT id,title,kind,ordinal,page,passage FROM (
+        SELECT DISTINCT ON (id) * FROM passages ORDER BY id,distance,ordinal
+    ) sources ORDER BY distance,id LIMIT %s"""
+    large = db.execute("""SELECT 1 FROM source_chunks WHERE owner=%s AND embedding IS NOT NULL
+        AND embedding_version=%s LIMIT 1 OFFSET %s""", (owner, VERSION, EXACT_CHUNKS)).fetchone()
+    if large:
+        db.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        db.execute("SET LOCAL hnsw.ef_search = 1000")
+        rows = db.execute("WITH passages AS MATERIALIZED (" + passages + " ORDER BY distance LIMIT %s) " + best,
+                          (*args, CANDIDATES * 4, CANDIDATES)).fetchall()
+        if len(rows) == CANDIDATES:
+            return rows
+    # Exact source ranking also recovers selective tenant/type filters and long documents
+    # that fill the approximate candidate window with several chunks of one source.
+    return db.execute("WITH passages AS (" + passages + ") " + best, (*args, CANDIDATES)).fetchall()
 
 
 @router.get("/search")

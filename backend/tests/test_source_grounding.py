@@ -242,7 +242,8 @@ def test_indexing_resumes_at_first_unfinished_batch(monkeypatch):
     text = "\n".join(f"Record {i:03d} " + "Database pages hold index keys. " * 12 for i in range(25))
     path, _ = capture(client, passage=text)
     process(1)
-    passages = [chunk["passage"] for chunk in client.get(path).json()["chunks"]]
+    source = client.get(path).json()
+    passages = [source["title"] + "\n\n" + chunk["passage"] for chunk in source["chunks"]]
     batch_size = import_worker.INDEX_BATCH_SIZE
     assert len(passages) > batch_size * 2
 
@@ -268,3 +269,132 @@ def test_indexing_resumes_at_first_unfinished_batch(monkeypatch):
     assert attempted[0] == passages[:batch_size]
     assert attempted[1] == attempted[2] == passages[batch_size:batch_size * 2]
     assert [passage for batch in attempted[:1] + attempted[2:] for passage in batch] == passages
+
+
+def test_ingested_contexts_keep_product_rationales_separate_before_approval():
+    client, _, _ = learner()
+    other, _, _ = learner()
+    # Synthetic study passages, not descriptions of the products' production systems.
+    wa = "WhatsApp uses WebSockets to push receipts because polling wakes the phone. Clients must reconnect."
+    slack = "Slack uses web sockets to stream workspace events so that dashboards update."
+    first, _ = capture(client, title="Messaging notes", passage="📚 Architecture. " + wa)
+    second, _ = capture(client, title="Workspace notes", passage=slack + " WebSocketish is a placeholder.")
+    process(4)
+    path = "/graph/contexts?technology=WebSocket"
+    rows = client.get(path).raise_for_status().json()["items"]
+    assert len(rows) == 2
+    by_product = {r["product"]: r for r in rows}
+    assert by_product["WhatsApp"]["quote"] == wa
+    assert by_product["Slack"]["quote"] == slack
+    for row in rows:
+        chunk = client.get("/sources/" + row["source_id"]).json()["chunks"][row["ordinal"]]
+        assert chunk["passage"][row["quote_start"]:row["quote_end"]] == row["quote"]
+        assert all(point["text"] in row["quote"] for point in row["points"])
+    assert [p["label"] for p in by_product["WhatsApp"]["points"]] == ["Source statement", "Rationale", "Constraint"]
+    assert {p["label"] for p in by_product["Slack"]["points"]} == {"Source statement", "Rationale"}
+    assert client.get("/graph/technologies").json() == [{"technology": "WebSocket", "sources": 2, "mentions": 2}]
+    assert client.get("/revision/plan").json()["due_count"] == 0
+    assert other.get(path).json()["items"] == []
+    assert {first, second} == {"/sources/" + row["source_id"] for row in rows}
+
+
+def test_capture_schedules_local_contexts_once_and_handles_two_products_in_one_chunk():
+    client, _, _ = learner()
+    passage = ("WhatsApp uses WebSocket to deliver receipts, whereas Slack uses WebSockets to push workspace events. "
+               "Kafka. Acme uses Azure Service Bus to deliver orders. "
+               "ExampleCo uses a service bus to distribute invoices.")
+    data = {"id": str(uuid4()), "kind": "note", "passage": passage, "title": "Systems", "schedule_contexts": True}
+    for _ in range(2):
+        assert client.post("/sources", json=data).raise_for_status().json()["passage_cards"] == 4
+    assert client.post("/sources", json={**data, "schedule_contexts": False}).status_code == 409
+    techs = {r["technology"]: r["mentions"] for r in client.get("/graph/technologies").json()}
+    assert techs == {"WebSocket": 2, "Kafka": 1, "Azure Service Bus": 1, "Service Bus": 1}
+    rows = client.get("/graph/contexts?technology=WebSocket").json()["items"]
+    assert [r["product"] for r in rows] == ["WhatsApp", "Slack"]
+    assert all("Slack" not in r["quote"] or "WhatsApp" not in r["quote"] for r in rows)
+    edges = client.get("/connections?decision=approved").json()["items"]
+    assert [r["matched_terms"] for r in edges] == [["WebSocket"]]
+    assert client.get("/revision/plan").json()["due_count"] == 4
+
+    path, _ = capture(client, title="Orders", passage="Acme uses Kafka to replay order events.", schedule_contexts=True)
+    process(2)
+    assert client.get(path).raise_for_status().json()["passage_cards"] == 1
+    assert client.get("/revision/plan").json()["due_count"] == 5
+
+
+def test_background_reindex_recovers_a_keyword_only_note_without_replaying_extraction(monkeypatch):
+    client, _, _ = learner()
+    data = {"id": str(uuid4()), "kind": "note", "title": "Delivery", "passage": "Kafka stores order events."}
+    client.post("/sources", json=data).raise_for_status()
+    owner = client.get("/me").json()["id"]
+    with import_worker.worker_connection() as db, db.transaction():
+        import_worker.scope(db, owner)
+        db.execute("UPDATE import_jobs SET available_at='1970-01-01' WHERE owner=%s AND source_id=%s", (owner, data["id"]))
+    monkeypatch.setenv("QWEN_EMBEDDINGS_URL", "http://unused")
+    vector = str([1.] + [0.] * (DIMENSIONS - 1))
+    calls = []
+    def local(texts, **kwargs):
+        calls.extend(texts)
+        return [vector] * len(texts)
+    monkeypatch.setattr(import_worker, "embed", local)
+    monkeypatch.setattr(import_worker, "extract", lambda *_: pytest.fail("reindex called extraction"))
+    process(1)
+    assert calls == [data["title"] + "\n\n" + data["passage"]]
+    with import_worker.worker_connection() as db, db.transaction():
+        import_worker.scope(db, owner)
+        row = db.execute("""SELECT vector_dims(c.embedding) AS dims,j.indexed_version,c.embedding_version,j.status
+            FROM source_chunks c JOIN import_jobs j USING(owner,source_id) WHERE c.owner=%s AND c.source_id=%s""",
+            (owner, data["id"])).fetchone()
+    assert row == {"dims": DIMENSIONS, "indexed_version": retrieval.VERSION,
+                   "embedding_version": retrieval.VERSION, "status": "ready"}
+
+
+def test_cosine_ranks_direction_and_filters_old_versions(monkeypatch):
+    client, _, _ = learner()
+    unit = [1.] + [0.] * (DIMENSIONS - 1)
+    vectors = {name: str(coords + [0.] * (DIMENSIONS - 2)) for name, coords in (
+        ("nearest", [0.8, 0.6]), ("orthogonal", [0., 1.]), ("opposite", [-1., 0.]))}
+    monkeypatch.setattr(import_worker, "embed", lambda texts, **_: [vectors[t.split("\n")[0]] for t in texts])
+    for title in vectors:
+        capture(client, title=title)
+        process(2)
+    monkeypatch.setattr(retrieval, "embed", lambda *_args, **_kwargs: [str(unit)])
+    for threshold in (1000, 0):
+        monkeypatch.setattr(retrieval, "EXACT_CHUNKS", threshold)
+        assert [r["title"] for r in client.get("/search?q=unmatchedword").json()["items"]] == list(vectors)
+    owner = client.get("/me").json()["id"]
+    with import_worker.worker_connection() as db, db.transaction():
+        import_worker.scope(db, owner)
+        db.execute("""UPDATE source_chunks c SET embedding_version='old' FROM sources s
+            WHERE (c.owner,c.source_id)=(s.owner,s.id) AND s.owner=%s AND s.title='nearest'""", (owner,))
+    assert [r["title"] for r in client.get("/search?q=unmatchedword").json()["items"]] == ["orthogonal", "opposite"]
+
+
+def test_model_outage_keeps_ready_evidence_and_reports_missing_vectors(monkeypatch):
+    client, _, _ = learner()
+    path, _ = capture(client, passage="Kafka stores events because consumers need replay.", schedule_contexts=True)
+    process(1)
+    def offline(*_args, **_kwargs):
+        raise import_worker.EmbeddingUnavailable
+    monkeypatch.setattr(import_worker, "embed", offline)
+    for _ in range(import_worker.MAX_ATTEMPTS):
+        expire(path)
+        process(1)
+    status = client.get(path + "/status").json()
+    assert (status["stage"], status["status"], status["passages"], status["indexed_passages"]) == ("done", "ready", 1, 0)
+    assert "retry in the background" in status["message"]
+    assert client.get("/graph/contexts?technology=Kafka").json()["items"][0]["quote"].startswith("Kafka stores")
+    assert client.get("/revision/plan").json()["due_count"] == 1
+
+
+@pytest.mark.parametrize("coords", [[0.] * DIMENSIONS, [2.] + [0.] * (DIMENSIONS - 1),
+                                    [float("nan")] + [0.] * (DIMENSIONS - 1), [True] + [0.] * (DIMENSIONS - 1), [1.]])
+def test_bad_embedding_responses_are_retryable(monkeypatch, coords):
+    from backend import embeddings
+    from unittest.mock import MagicMock
+    service = MagicMock()
+    service.__enter__.return_value.post.return_value.json.return_value = {"version": embeddings.VERSION, "vectors": [coords]}
+    monkeypatch.setenv("QWEN_EMBEDDINGS_URL", "http://unused")
+    monkeypatch.setattr(embeddings.httpx, "Client", lambda **_: service)
+    with pytest.raises(embeddings.EmbeddingUnavailable):
+        embeddings.embed(["evidence"])

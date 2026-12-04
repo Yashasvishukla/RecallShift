@@ -4,11 +4,10 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from fsrs import Card
-from psycopg.types.json import Jsonb
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
 
 from .auth import DB, User
+from .connections import add_concept
 from .imports import no_nulls
 
 router = APIRouter()
@@ -108,11 +107,7 @@ def decide_candidate(db, key, data: Decision):
         span = anchor(chunk, reference) if reference else None
         if not span:
             raise HTTPException(422, "Quote the answer exactly as it appears in the selected passage.")
-        card = Card()
-        db.execute("""INSERT INTO items(owner,id,source_id,chunk_ordinal,source_version,prompt,reference,state,due_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (key[0], row["id"], key[1], row["ordinal"], row["source_version"], prompt, reference,
-             Jsonb(card.to_dict()), card.due))
+        add_concept(db, key[0], row["id"], key[1], prompt, reference, row["ordinal"], row["source_version"])
     else:
         prompt, reference = row["prompt"], row["reference"]
     return db.execute(f"""UPDATE source_candidates SET decision=%s,version=version+1,

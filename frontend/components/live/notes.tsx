@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { BookOpen } from "lucide-react";
 import { Action, Panel, Title } from "../common";
@@ -45,6 +45,7 @@ export function Capture({ me }: { me: Me }) {
                   kind,
                   title: data.get("title"),
                   generate: data.has("generate"),
+                  schedule_contexts: data.has("schedule_contexts"),
                   ...(kind === "url" && { url: data.get("url") }),
                   ...((kind === "note" || kind === "text") && { passage: data.get("passage") }),
                   ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
@@ -85,6 +86,10 @@ export function Capture({ me }: { me: Me }) {
               <textarea id="passage" name="passage" required rows={8} maxLength={32000} disabled={busy} />
             </>
           )}
+          <label className="check">
+            <input type="checkbox" name="schedule_contexts" defaultChecked disabled={busy} />
+            Schedule recall for technology explanations found in this source
+          </label>
           {kind !== "note" && me.ai_processing && (
             <label className="check">
               <input name="generate" type="checkbox" disabled={busy} />
@@ -106,6 +111,19 @@ export function Source({ me, id }: { me: Me; id: string }) {
     ...state
   } = useResource<Note>("/sources/" + id, me.id);
   const { busy, run, error } = useAction();
+  const indexing = note?.kind === "note" && ["queued", "running"].includes(note.job?.status ?? "");
+  useEffect(() => {
+    if (!indexing) return;
+    let mounted = true;
+    const timer = window.setInterval(() => {
+      void api<ImportStatus>("/sources/" + id + "/status", "GET", undefined, me.id)
+        .then((job) => {
+          if (mounted) setValue((current) => current?.id === id && job.version > (current.job?.version ?? 0)
+            ? { ...current, job } : current);
+        }).catch(() => {});
+    }, 4000);
+    return () => { mounted = false; window.clearInterval(timer); };
+  }, [id, indexing, me.id, setValue]);
   if (!note) return <Waiting {...state} />;
   if (note.kind !== "note" && note.job)
     return <ImportedSource key={note.id} me={me} note={note} job={note.job} setNote={setValue} />;
@@ -123,6 +141,13 @@ export function Source({ me, id }: { me: Me; id: string }) {
       <Title category="Private note" title={note.title} />
       <Panel title="Original passage">
         <blockquote>{note.passage}</blockquote>
+        {note.passage_cards > 0 && <p><Link href="/revision">{note.passage_cards} passage {note.passage_cards === 1 ? "question" : "questions"} in revision</Link></p>}
+        {note.job && <p role="status">Search index · {note.job.status}{note.job.message && " · " + note.job.message}</p>}
+        {!!note.job?.passages && <p>{note.job.indexed_passages} of {note.job.passages} passages have a current embedding.</p>}
+        {note.job && ["cancelled", "failed"].includes(note.job.status) && <Button disabled={busy} onClick={() => void run(async () => {
+          await api("/sources/" + id + "/status?action=retry", "POST", undefined, me.id);
+          setValue(await api<Note>("/sources/" + id, "GET", undefined, me.id));
+        })}>Retry indexing</Button>}
       </Panel>
       {note.decision === "pending" ? (
         <Panel title="Approve a recall question">
@@ -220,7 +245,7 @@ export function Library({ me }: { me: Me }) {
                 <span className="grow">
                   <strong>{n.title}</strong>
                   <small>
-                    {n.import_status
+                    {n.kind !== "note" && n.import_status
                       ? n.import_status === "ready" ? "Ready to review" : n.import_status
                       : n.decision === "pending" ? "Awaiting your approval" : n.decision}
                   </small>

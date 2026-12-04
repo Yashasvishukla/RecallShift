@@ -7,13 +7,15 @@ import { Button } from "../ui/button";
 import { api, Evidence, Me, useAction, useResource, Waiting } from "./client";
 
 const kinds = { depends_on: "depends on", contrasts_with: "contrasts with", uses: "uses" };
+const relations = { ...kinds, related_to: "relates to", shared_technology: "shares a technology with" };
 const decisions = { suggested: "Suggested", approved: "Kept", dismissed: "Dismissed" };
 const dimensions = { mechanism: "Mechanism", workload: "Best-fit workload", maintenance: "Maintenance and trade-offs" };
 const rubric = { mechanism: "Mechanism", rationale: "Workload rationale", reversal: "Reversal condition" };
 type Kind = keyof typeof kinds;
 type Status = keyof typeof decisions;
 type Concept = Pick<Evidence, "id" | "title" | "prompt" | "source_id">;
-type Row = { id: string; kind: Kind; decision: Status; rationale: string; left_title: string; right_title: string };
+type Row = { id: string; kind: keyof typeof relations; decision: Status; rationale: string;
+  left_title: string; right_title: string; matched_terms: string[] };
 type Page<T> = { items: T[]; more: boolean };
 type Tradeoffs = Record<keyof typeof dimensions, string>;
 type Connection = Omit<Row, "left_title" | "right_title"> & {
@@ -95,7 +97,7 @@ function ConnectionRows({ me, status, concept }: { me: Me; status: Status; conce
       {page.items.map((row) => (
         <div className="row" key={row.id}>
           <div className="grow">
-            <Link href={"/connections/" + row.id}><strong>{row.left_title} {kinds[row.kind]} {row.right_title}</strong></Link>
+            <Link href={"/connections/" + row.id}><strong>{row.left_title} {relations[row.kind]} {row.right_title}</strong></Link>
             <p>{row.rationale}</p>
           </div>
         </div>
@@ -105,18 +107,70 @@ function ConnectionRows({ me, status, concept }: { me: Me; status: Status; conce
   );
 }
 
+type TechnologyContext = {
+  source_id: string; ordinal: number; quote_start: number; title: string; page: number;
+  product: string | null; kind: string; quote: string; points: { label: string; text: string }[];
+};
+
+function ContextRows({ me, technology }: { me: Me; technology: string }) {
+  const [offset, setOffset] = useState(0);
+  const { value, ...state } = useResource<Page<TechnologyContext>>(
+    "/graph/contexts?technology=" + encodeURIComponent(technology) + "&offset=" + offset, me.id);
+  if (!value) return <Waiting {...state} />;
+  return <>
+    <div className="contextgrid">{value.items.map((row) =>
+      <article key={[row.source_id, row.ordinal, row.quote_start].join("-")}>
+        <h3>{row.product ?? row.title}</h3>
+        <Link href={"/sources/" + row.source_id + (row.kind === "note" ? "" : "#passage-" + row.ordinal)}>
+          {row.title} · {row.kind === "pdf" ? "Page " + row.page : "Passage " + (row.ordinal + 1)}
+        </Link>
+        <blockquote>{row.quote}</blockquote>
+        <dl>{["Rationale", "Constraint"].map((label) => {
+          const points = row.points.filter((p) => p.label === label);
+          return <div key={label}><dt>{label}</dt><dd>{points.length
+            ? points.map((p, i) => <p key={i}>{p.text}</p>)
+            : "No explicit " + label.toLowerCase() + " identified."}</dd></div>;
+        })}</dl>
+      </article>
+    )}</div>
+    <Pages offset={offset} setOffset={setOffset} more={value.more} />
+  </>;
+}
+
+function TechnologyBrowser({ me }: { me: Me }) {
+  const { value, ...state } = useResource<{ technology: string; sources: number }[]>("/graph/technologies", me.id);
+  const [selected, select] = useState("");
+  const current = selected || value?.[0]?.technology || "";
+  return <Panel title="Technology across sources">
+    {!value ? <Waiting {...state} /> : !value.length ? <p>Save a passage that names a technology to see its source evidence here.</p> : <>
+      <label htmlFor="graph-tech">Technology</label>
+      <select id="graph-tech" value={current} onChange={(event) => select(event.target.value)}>
+        {value.map((row) => <option key={row.technology} value={row.technology}>
+          {row.technology} · {row.sources} {row.sources === 1 ? "source" : "sources"}
+        </option>)}
+      </select>
+      <ContextRows key={current} me={me} technology={current} />
+    </>}
+  </Panel>;
+}
+
 export function Connections({ me, graph = false }: { me: Me; graph?: boolean }) {
   const [status, setStatus] = useState<Status>("suggested");
   const [concept, setConcept] = useState<Concept | null>(null);
   return (
     <>
       <Title category="Knowledge" title={graph ? "Knowledge graph" : "Connections"}>
-        {graph ? "Choose a concept to inspect its direct relationships." : "Review relationships between approved concepts and inspect their supporting passages."}
+        {graph ? "Compare how your sources describe the same technology. Open a passage to check its wording and context."
+          : "Review related concepts found in your sources or propose a connection of your own."}
       </Title>
+      {graph && <TechnologyBrowser me={me} />}
       {graph ? (
-        <Panel title="Direct relationships">
-          <ConceptPicker me={me} label="Concept" value={concept} onSelect={setConcept} />
-          {concept && <ConnectionRows key={concept.id} me={me} status="approved" concept={concept.id} />}
+        <Panel title="Direct relationships" action={<Link href="/connections">Review suggestions</Link>}>
+          <details>
+            <summary>{concept ? "Filtered by " + concept.title : "Filter by concept"}</summary>
+            <ConceptPicker me={me} label="Concept" value={concept} onSelect={setConcept} />
+          </details>
+          <ConnectionRows key={concept?.id ?? "all"} me={me} status="approved" concept={concept?.id} />
         </Panel>
       ) : (
         <Panel title="Connection review" action={<Link href="/connections/new">Propose a connection</Link>}>
@@ -248,16 +302,17 @@ export function ConnectionDetail({ me, id }: { me: Me; id: string }) {
   }
   return (
     <>
-      <Title category="Connections" title={`${data.left.title} ${kinds[data.kind]} ${data.right.title}`} />
+      <Title category="Connections" title={`${data.left.title} ${relations[data.kind]} ${data.right.title}`} />
       <Panel title="Relationship">
         <p>{data.rationale}</p>
-        <h3>Boundary condition</h3>
+        <h3>{data.matched_terms.length ? "How to use this connection" : "Boundary condition"}</h3>
         <p>{data.boundary}</p>
         <p role="status">{decisions[data.decision]}</p>
         <div className="links">
           {data.decision === "suggested" && <Button disabled={busy} onClick={() => decide("approved")}>Keep connection</Button>}
           {data.decision === "suggested" && <Button variant="secondary" disabled={busy} onClick={() => decide("dismissed")}>Dismiss</Button>}
-          {data.decision !== "suggested" && <Button variant="quiet" disabled={busy} onClick={() => decide("suggested")}>Undo</Button>}
+          {data.decision === "approved" && <Button variant="secondary" disabled={busy} onClick={() => decide("dismissed")}>Remove from revision</Button>}
+          {data.decision === "dismissed" && <Button variant="quiet" disabled={busy} onClick={() => decide("suggested")}>Restore as suggestion</Button>}
           {data.decision === "approved" && <Action href="/revision" variant="secondary">Open revision plan</Action>}
         </div>
         {error}

@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints, TypeAdapter
 
 from .auth import DB, User
+from .embeddings import VERSION
 from .parsing import ImportFailure, web_address
 
 router = APIRouter()
@@ -31,12 +32,14 @@ class Note(BaseModel):
     title: Title
     passage: Passage
     kind: Literal["note"] = "note"
+    schedule_contexts: bool = False
 
 
 class ImportSource(BaseModel):
     id: UUID
     title: Title
     generate: bool = False
+    schedule_contexts: bool = False
 
 
 class TextImport(ImportSource):
@@ -99,7 +102,7 @@ def enqueue(data: ImportSource, user, db):
 
     fingerprint = hashlib.sha256(json.dumps([
         data.kind, data.title, location, hashlib.sha256(blob).hexdigest() if blob else passage,
-        data.generate,
+        data.generate, *([True] if data.schedule_contexts else []),
     ], ensure_ascii=False).encode()).hexdigest()
     # Serialize capture receipts for this owner so concurrent duplicates resolve to one import.
     preferences = db.execute("""SELECT ai_processing,ai_consent_version FROM learners
@@ -123,17 +126,21 @@ def enqueue(data: ImportSource, user, db):
             ON CONFLICT DO NOTHING RETURNING id""", (user, source_id, data.title, passage, data.kind)).fetchone()
         if not inserted:
             raise HTTPException(409, "This save was already used for different material.")
-        db.execute("""INSERT INTO source_imports(owner,source_id,fingerprint,location,blob,generate,consent_version)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)""", (user, source_id, fingerprint, location, blob,
-                                               data.generate, consent_version))
+        db.execute("""INSERT INTO source_imports(owner,source_id,fingerprint,location,blob,generate,
+            consent_version,schedule_contexts) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (user, source_id, fingerprint, location, blob, data.generate, consent_version, data.schedule_contexts))
         db.execute("INSERT INTO import_jobs(owner,source_id) VALUES (%s,%s)", (user, source_id))
     db.execute("INSERT INTO import_requests VALUES (%s,%s,%s)", (user, data.id, source_id))
     return source_id
 
 
 def job_status(db, owner, source_id):
-    return db.execute("""SELECT source_id AS id, stage, status, version, message FROM import_jobs
-        WHERE owner=%s AND source_id=%s""", (owner, source_id)).fetchone()
+    return db.execute("""SELECT j.source_id AS id,j.stage,j.status,j.version,j.message,
+        coverage.passages,coverage.indexed_passages FROM import_jobs j CROSS JOIN LATERAL (
+            SELECT count(*) AS passages,count(*) FILTER (
+                WHERE embedding IS NOT NULL AND embedding_version=%s) AS indexed_passages
+            FROM source_chunks c WHERE (c.owner,c.source_id)=(j.owner,j.source_id)
+        ) coverage WHERE j.owner=%s AND j.source_id=%s""", (VERSION, owner, source_id)).fetchone()
 
 
 @router.get("/sources/{source_id}/file")

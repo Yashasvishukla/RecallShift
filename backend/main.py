@@ -1,20 +1,22 @@
 import hashlib
 import json
-from datetime import datetime, timezone
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fsrs import Card, Rating, Scheduler
+from fsrs import Card, Rating
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import candidates, connections, imports, planning, progress, retrieval
+from . import candidates, connections, contexts, imports, planning, progress, retrieval
 from .auth import DB, User, router
 from .candidates import Decision
 from .imports import Note, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
+from .parsing import chunks, store_chunks
 
 app = FastAPI(title="RecallShift", docs_url=None, redoc_url=None)
 app.include_router(router)
@@ -22,8 +24,9 @@ app.include_router(progress.router)
 app.include_router(retrieval.router)
 app.include_router(candidates.router)
 app.include_router(connections.router)
+app.include_router(contexts.router)
 app.include_router(imports.router)
-scheduler = Scheduler(enable_fuzzing=False)
+scheduler = planning.scheduler
 ALGORITHM = "py-fsrs/6.3.0"
 
 
@@ -62,10 +65,22 @@ def capture(user: User, db: DB, response: Response,
         response.headers["Location"] = status_url
         return {"id": source_id, "job_id": source_id, "status_url": status_url,
                 "job": job_status(db, user, source_id)}
-    db.execute("""INSERT INTO sources(owner,id,title,passage) VALUES (%s,%s,%s,%s)
-        ON CONFLICT DO NOTHING""", (user, data.id, data.title, data.passage))
+    inserted = db.execute("""INSERT INTO sources(owner,id,title,passage) VALUES (%s,%s,%s,%s)
+        ON CONFLICT DO NOTHING RETURNING id""", (user, data.id, data.title, data.passage)).fetchone()
+    if inserted:
+        key = (user, data.id)
+        db.execute("""INSERT INTO source_imports(owner,source_id,fingerprint,generate,consent_version,schedule_contexts)
+            VALUES (%s,%s,%s,false,0,%s)""", (*key, f"note:{data.id}", data.schedule_contexts))
+        store_chunks(db, key, chunks([data.passage]))
+        if data.schedule_contexts:
+            contexts.schedule_source(db, key)
+        semantic = bool(os.getenv("QWEN_EMBEDDINGS_URL"))
+        db.execute("""INSERT INTO import_jobs(owner,source_id,stage,status,message) VALUES (%s,%s,%s,%s,%s)""",
+            (*key, "embed" if semantic else "done", "queued" if semantic else "ready",
+             None if semantic else "Keyword search is ready. Semantic indexing is disabled on this server."))
     row = source(data.id, user, db)
-    if (row["title"], row["passage"], row["kind"]) != (data.title, data.passage, "note"):
+    if (row["title"], row["passage"], row["kind"], row["schedule_contexts"]) != (
+            data.title, data.passage, "note", data.schedule_contexts):
         conflict("This save was already used for different material.")
     return row
 
@@ -81,12 +96,14 @@ def library(user: User, db: DB, offset: Annotated[int, Field(ge=0)] = 0):
 def source(id: UUID, user: User, db: DB):
     row = required(db.execute("""SELECT s.id,s.title,CASE WHEN s.kind='note' THEN s.passage ELSE '' END AS passage,
         s.kind,s.decision,s.created_at,s.version,
-        i.prompt,i.reference,i.due_at,m.location,m.final_url FROM sources s
+        i.prompt,i.reference,i.due_at,m.location,m.final_url,m.schedule_contexts,
+        (SELECT count(*) FROM items ci WHERE (ci.owner,ci.source_id)=(s.owner,s.id)
+            AND ci.chunk_ordinal IS NOT NULL) AS passage_cards FROM sources s
         LEFT JOIN items i ON (s.owner,s.id)=(i.owner,i.id) AND i.chunk_ordinal IS NULL
         LEFT JOIN source_imports m ON (s.owner,s.id)=(m.owner,m.source_id)
         WHERE s.owner=%s AND s.id=%s""", (user, id)).fetchone())
+    row["job"] = job_status(db, user, id)
     if row["kind"] != "note":
-        row["job"] = job_status(db, user, id)
         row["candidates"] = candidates.candidate_list(db, (user, id))
         row["chunks"] = db.execute("""SELECT ordinal,page,start_offset,end_offset,passage FROM source_chunks
             WHERE owner=%s AND source_id=%s ORDER BY ordinal""", (user, id)).fetchall()
@@ -114,10 +131,7 @@ def decide(id: UUID, data: Decision, user: User, db: DB):
     if data.decision == "approved":
         if not data.prompt or not data.reference or data.reference not in row["passage"]:
             raise HTTPException(422, "Enter a question and quote its answer from the passage.")
-        card = Card()
-        db.execute("""INSERT INTO items(owner,id,source_id,prompt,reference,state,due_at)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-            (user, id, id, data.prompt, data.reference, Jsonb(card.to_dict()), card.due))
+        connections.add_concept(db, user, id, id, data.prompt, data.reference)
     db.execute("UPDATE sources SET decision=%s,version=version+1 WHERE owner=%s AND id=%s",
                (data.decision, user, id))
     return source(id, user, db)
@@ -125,12 +139,12 @@ def decide(id: UUID, data: Decision, user: User, db: DB):
 
 @app.get("/revision/plan")
 def plan(user: User, db: DB):
+    connections.discover_backlog(db, user)
     budget = db.execute("SELECT budget FROM learners WHERE id=%s", (user,)).fetchone()["budget"]
-    policy, displaced, items = planning.plan_queue(db, user, budget)
+    revision_plan = planning.plan_queue(db, user, budget)
     session = db.execute("""SELECT id,status,cursor,jsonb_array_length(queue) AS total FROM sessions
         WHERE owner=%s ORDER BY (status<>'complete') DESC,saved_at DESC LIMIT 1""", (user,)).fetchone()
-    return {**planning.summary(db, user), "budget": budget, "items": items, "session": session,
-            "policy": policy, "displaced_due": displaced}
+    return {**revision_plan, "budget": budget, "session": session, "retention": planning.retention(db, user)}
 
 
 class Start(BaseModel):
@@ -146,13 +160,15 @@ def start(data: Start, user: User, db: DB):
         return prior
     active = db.execute("SELECT id FROM sessions WHERE owner=%s AND status<>'complete'", (user,)).fetchone()
     if not active:
-        policy, displaced, items = planning.plan_queue(db, user, budget)
+        connections.discover_backlog(db, user)
+        plan = planning.plan_queue(db, user, budget)
         queue = [{**{k: row[k] for k in ("revision", "mode", "scenario", "reason")},
-                  "id": str(row["id"])} for row in items]
+                  "id": str(row["id"])} for row in plan["items"]]
         if not queue:
             conflict("No questions are due.")
         active = db.execute("""INSERT INTO sessions(owner,queue,plan_policy,plan_budget,displaced_due)
-            VALUES (%s,%s,%s,%s,%s) RETURNING id""", (user, Jsonb(queue), policy, budget, displaced)).fetchone()
+            VALUES (%s,%s,%s,%s,%s) RETURNING id""",
+            (user, Jsonb(queue), plan["policy"], budget, plan["displaced_due"])).fetchone()
     db.execute("INSERT INTO session_starts VALUES (%s,%s,%s)", (user, data.key, active["id"]))
     return active
 
@@ -162,13 +178,31 @@ def load_session(user, id, db, lock=False):
     return required(db.execute(sql + (" FOR UPDATE" if lock else ""), (user, id)).fetchone())
 
 
-def practice_content(item, queue_entry, comparison):
+def practice_content(item, queue_entry, edge, endpoints):
+    if edge and edge["kind"] in ("shared_technology", "related_to"):
+        first, second = endpoints if not queue_entry.get("scenario") else reversed(endpoints)
+        contexts = [{key: e[key] for key in ("title", "prompt")} for e in (first, second)]
+        if edge["kind"] == "shared_technology":
+            tech = " and ".join(edge["matched_terms"])
+            prompt = (f"Compare {tech} in these two contexts. For each, explain the mechanism, "
+                      "the stated reason and any operating constraint. Which details differ?")
+        else:
+            prompt = "What do these two concepts have in common? Give one difference that matters."
+        reference = "\n\n".join(f'{e["title"]}\n{e["quote"]}' for e in (first, second))
+        return prompt, reference, contexts
     if queue_entry.get("mode") != "apply":
-        return item["prompt"], item["reference"]
-    scenario = comparison["scenarios"][queue_entry["scenario"]]
+        return item["prompt"], item["reference"], []
+    scenario = edge["comparison"]["scenarios"][queue_entry["scenario"]]
     reference = "\n".join(f"{label}: {scenario[key]}" for label, key in (
         ("Mechanism", "mechanism"), ("Workload rationale", "rationale"), ("Reversal condition", "reversal")))
-    return scenario["prompt"], reference
+    return scenario["prompt"], reference, []
+
+
+def review_points(reference, edge, endpoints, entry):
+    if edge and edge["kind"] in ("shared_technology", "related_to"):
+        ordered = reversed(endpoints) if entry.get("scenario") else endpoints
+        return [{**point, "context": e["title"]} for e in ordered for point in contexts.answer_points(e["quote"])]
+    return contexts.answer_points(reference)
 
 
 @app.get("/sessions/{id}")
@@ -179,29 +213,33 @@ def session(id: UUID, user: User, db: DB):
     if row["status"] != "complete":
         item = row["queue"][row["cursor"]]
         question = db.execute("""SELECT i.id,i.prompt,i.reference,i.connection_id,s.title,
-            c.left_id,c.right_id,c.comparison,
             CASE WHEN v.revealed THEN coalesce(p.passage,s.passage) END AS passage,
             CASE WHEN v.revealed THEN i.source_id END AS source_id,
             CASE WHEN v.revealed THEN p.ordinal END AS ordinal,
             CASE WHEN v.revealed AND s.kind='pdf' THEN p.page END AS page
             FROM items i LEFT JOIN sources s ON (i.owner,i.source_id)=(s.owner,s.id)
             LEFT JOIN source_chunks p ON (p.owner,p.source_id,p.ordinal)=(i.owner,i.source_id,i.chunk_ordinal)
-            LEFT JOIN connections c ON (c.owner,c.id)=(i.owner,i.connection_id)
             CROSS JOIN (SELECT %s::boolean AS revealed) v WHERE i.owner=%s AND i.id=%s""",
             (result["revealed"], user, item["id"])).fetchone()
-        prompt, reference = practice_content(question, item, question.pop("comparison"))
-        left_id, right_id = question.pop("left_id"), question.pop("right_id")
-        evidence = []
-        if question.pop("connection_id"):
-            endpoints = connections.evidence(db, user, left_id, right_id)
+        edge, endpoints = practice_edge(db, user, question.pop("connection_id"))
+        prompt, reference, contexts = practice_content(question, item, edge, endpoints)
+        if endpoints:
             question["title"] = " / ".join(e["title"] for e in endpoints)
-            if result["revealed"]:
-                evidence = endpoints
         question.update(prompt=prompt, reference=reference if result["revealed"] else None,
                         revision=item["revision"], prompt_version=1, mode=item.get("mode", "recall"),
-                        reason=item.get("reason"), evidence=evidence)
+                        reason=item.get("reason"), contexts=contexts,
+                        evidence=endpoints if result["revealed"] else [],
+                        points=review_points(reference, edge, endpoints, item) if result["revealed"] else [])
         result["question"] = question
     return result
+
+
+def practice_edge(db, user, connection_id):
+    if not connection_id:
+        return None, []
+    edge = db.execute("""SELECT kind,comparison,matched_terms,left_id,right_id FROM connections
+        WHERE owner=%s AND id=%s""", (user, connection_id)).fetchone()
+    return edge, connections.evidence(db, user, edge["left_id"], edge["right_id"])
 
 
 class Change(BaseModel):
@@ -245,12 +283,13 @@ class Review(Change):
     revision: int
     prompt_version: Literal[1]
     rating: Literal["Again", "Hard", "Good", "Easy"]
+    recalled_points: list[int] | None = None
 
 
 @app.post("/sessions/{id}/attempts")
 def rate(id: UUID, data: Review, user: User, db: DB):
     row = load_session(user, id, db, True)
-    checksum = hashlib.sha256(json.dumps([str(id), data.model_dump(mode="json")],
+    checksum = hashlib.sha256(json.dumps([str(id), data.model_dump(mode="json", exclude_none=True)],
                                           sort_keys=True).encode()).hexdigest()
     receipt = db.execute("SELECT key,due_at,payload_hash FROM attempts WHERE owner=%s AND key=%s",
                          (user, data.key)).fetchone()
@@ -270,21 +309,34 @@ def rate(id: UUID, data: Review, user: User, db: DB):
     if item["revision"] != data.revision:
         conflict()
     queue_entry = row["queue"][data.cursor]
-    comparison = None
-    if queue_entry.get("mode") == "apply":
-        comparison = db.execute("SELECT comparison FROM connections WHERE owner=%s AND id=%s",
-                                (user, item["connection_id"])).fetchone()["comparison"]
-    prompt, reference = practice_content(item, queue_entry, comparison)
+    edge, endpoints = practice_edge(db, user, item["connection_id"])
+    prompt, reference, contexts = practice_content(item, queue_entry, edge, endpoints)
+    prompt = "\n\n".join([prompt, *(f'{e["title"]}\n{e["prompt"]}' for e in contexts)])
     reviewed = datetime.now(timezone.utc)
-    after, _ = scheduler.review_card(Card.from_dict(item["state"]), Rating[data.rating], reviewed)
+    prior = Card.from_dict(item["state"])
+    predicted = None
+    if prior.last_review and row["revealed_at"] - prior.last_review >= timedelta(days=1):
+        predicted = scheduler.get_card_retrievability(prior, row["revealed_at"])
+    scores = None
+    if data.recalled_points is not None:
+        points = review_points(reference, edge, endpoints, queue_entry)
+        selected = set(data.recalled_points)
+        if (len(selected) != len(data.recalled_points) or not selected.issubset(range(len(points)))
+            or (row["missed"] and selected) or (data.rating != "Again" and len(selected) != len(points))):
+            raise HTTPException(422, "Check each recalled point. Choose Again if a point was missed.")
+        scores = {"total": len(points), "correct": len(selected),
+                  "points": [{**p, "recalled": i in selected} for i, p in enumerate(points)]}
+    after, _ = scheduler.review_card(prior, Rating[data.rating], reviewed)
     receipt = db.execute("""INSERT INTO attempts(owner,key,payload_hash,session_id,position,item_id,
         prompt_version,rubric_version,source_version,prompt,reference,answer,missed,revealed_at,
-        reviewed_at,rating,algorithm,parameters,prior_state,next_state,due_at,practice_mode,scenario_index)
-        VALUES (%s,%s,%s,%s,%s,%s,1,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING key,due_at""",
-        (user, data.key, checksum, id, data.cursor, item["id"], item["source_version"], prompt, reference,
+        reviewed_at,rating,algorithm,parameters,prior_state,next_state,due_at,practice_mode,scenario_index,
+        predicted_recall,point_results)
+        VALUES (%s,%s,%s,%s,%s,%s,1,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING key,due_at""",
+        (user, data.key, checksum, id, data.cursor, item["id"], 2 if scores else 1, item["source_version"], prompt, reference,
          row["answer"], row["missed"], row["revealed_at"], reviewed, data.rating, ALGORITHM,
          Jsonb(scheduler.to_dict()), Jsonb(item["state"]), Jsonb(after.to_dict()), after.due,
-         queue_entry.get("mode", "recall"), queue_entry.get("scenario"))).fetchone()
+         queue_entry.get("mode", "recall"), queue_entry.get("scenario"), predicted,
+         Jsonb(scores) if scores is not None else None)).fetchone()
     db.execute("UPDATE items SET state=%s,revision=revision+1,due_at=%s WHERE owner=%s AND id=%s",
                (Jsonb(after.to_dict()), after.due, user, item["id"]))
     db.execute("""UPDATE sessions SET cursor=cursor+1,version=version+1,answer='',missed=false,
@@ -300,7 +352,7 @@ def history(user: User, db: DB, session_id: UUID | None = None, offset: Annotate
         load_session(user, session_id, db)
     return db.execute("""SELECT a.key,a.session_id,a.item_id,a.prompt,a.reference,a.answer,a.missed,a.rating,a.origin,
         a.revealed_at,a.reviewed_at,a.due_at,a.prompt_version,a.rubric_version,a.source_version,a.algorithm,
-        i.source_id,i.chunk_ordinal,i.connection_id,a.practice_mode,a.scenario_index
+        i.source_id,i.chunk_ordinal,i.connection_id,a.practice_mode,a.scenario_index,a.point_results
         FROM attempts a JOIN items i ON (a.owner,a.item_id)=(i.owner,i.id)
         WHERE a.owner=%s AND (%s::uuid IS NULL OR a.session_id=%s)
         ORDER BY a.reviewed_at DESC,a.key LIMIT 100 OFFSET %s""",

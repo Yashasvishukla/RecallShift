@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -66,7 +67,7 @@ with sync_playwright() as playwright:
     button("Resume session").click()
     expect(page.get_by_label("Your answer")).to_have_value(answer)
     button("Reveal reference").click()
-    expect(page.locator("blockquote")).to_have_text(passage)
+    page.get_by_role("checkbox", name=passage).check()
 
     def drop_response(route):
         response = route.fetch()
@@ -85,13 +86,29 @@ with sync_playwright() as playwright:
     layout(1440, 390, 320)
 
     page.goto(URL + "/dashboard")
-    expect(page.get_by_text("Next review", exact=False)).to_be_visible()
+    expect(page.get_by_text(re.compile("^Next review "))).to_be_visible()
     page.set_viewport_size({"width":1440,"height":900})
     layout(1440, 390, 320)
     page.get_by_role("button", name="Open navigation").click()
     expect(page.get_by_role("dialog")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.get_by_role("dialog")).to_be_hidden()
+
+    for title, text in (
+        ("Mobile design exercise", "WhatsApp uses WebSocket to push receipts because polling wakes the phone."),
+        ("Workspace design exercise", "Slack uses WebSockets to stream workspace events. Clients must acknowledge events."),
+    ):
+        page.goto(URL + "/knowledge/new")
+        page.get_by_label("Title", exact=True).fill(title)
+        page.get_by_label("Passage", exact=True).fill(text)
+        button("Save note").click()
+        expect(link("1 passage question in revision")).to_be_visible()
+    page.goto(URL + "/graph")
+    page.get_by_label("Technology", exact=True).select_option("WebSocket")
+    expect(page.get_by_role("heading", name="WhatsApp", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Slack", exact=True)).to_be_visible()
+    expect(page.get_by_text("No explicit rationale identified.", exact=True)).to_be_visible()
+    layout(1440, 390, 320)
 
     page.goto(URL + "/settings")
     button("Sign out").click()

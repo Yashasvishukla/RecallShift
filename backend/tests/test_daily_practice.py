@@ -151,3 +151,61 @@ def test_recovery_rotates_credentials_and_revokes_sign_ins():
     assert client.post("/auth/login", json=credentials).status_code == 401
     assert recovery.post("/auth/recover", json=body).status_code == 401
     assert recovery.get("/me").status_code == 200
+
+
+def test_delayed_retention_counts_points_and_rejects_inflated_ratings():
+    from backend import planning
+
+    client, _, _ = learner()
+    owner = client.get("/me").json()["id"]
+    data = {"id": str(uuid4()), "title": "Example", "passage": "Kafka stores records because consumers need replay.",
+            "schedule_contexts": True}
+    client.post("/sources", json=data).raise_for_status()
+    path = session(client)
+    assert client.get(path).json()["question"]["points"] == []
+    shown = change(client, path, "reveal", "Durable records allow replay.")
+    assert len(shown["question"]["points"]) == 2
+    item = shown["question"]["id"]
+    client.post(path + "/attempts", json={**attempt(shown, "Easy"), "recalled_points": [0, 1]}).raise_for_status()
+    summary = client.get("/revision/plan").json()["retention"]
+    assert summary["target"] == .95 and summary["reviews"] == 0
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        db.execute("SELECT set_config('app.owner',%s,true)", (owner,))
+        db.execute("""UPDATE items SET due_at=now()-interval '1 hour',
+            state=jsonb_set(state,'{last_review}',to_jsonb(now()-interval '3 days'))
+            WHERE owner=%s AND id=%s""", (owner, item))
+    path = session(client)
+    shown = change(client, path, "reveal", "It stores records.")
+    for invalid in ([0], [0, 1, 2], [0, 0]):
+        assert client.post(path + "/attempts", json={**attempt(shown, "Good"), "recalled_points": invalid}).status_code == 422
+    rated = {**attempt(shown, "Again"), "recalled_points": [0]}
+    receipt = client.post(path + "/attempts", json=rated).raise_for_status().json()
+    assert client.post(path + "/attempts", json=rated).json() == receipt
+    latest = client.get("/history").json()[0]
+    assert latest["rubric_version"] == 2
+    assert [p["recalled"] for p in latest["point_results"]["points"]] == [True, False]
+    summary = client.get("/revision/plan").json()["retention"]
+    assert (summary["reviews"], summary["recalled"], summary["recalled_points"], summary["points"]) == (1, 0, 1, 2)
+    assert 0 < summary["mean_prediction"] < 1
+    assert planning.scheduler.desired_retention == .95
+
+
+def test_large_new_backlog_preserves_short_followup():
+    client, _, _ = learner()
+    owner = client.get("/me").json()["id"]
+    item = note(client)
+    path = session(client)
+    revealed = change(client, path, "miss")
+    client.post(path + "/attempts", json=attempt(revealed, "Again")).raise_for_status()
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        db.execute("SELECT set_config('app.owner',%s,true)", (owner,))
+        db.execute("""WITH new_sources AS (
+            INSERT INTO sources(owner,id,title,passage,decision)
+            SELECT %s,gen_random_uuid(),'Backlog','Unread','approved' FROM generate_series(1,80) RETURNING owner,id
+        ) INSERT INTO items(owner,id,source_id,prompt,reference,state,due_at,graph_indexed)
+            SELECT n.owner,n.id,n.id,'What?','Unread',i.state,now()-interval '2 days',true
+            FROM new_sources n JOIN items i ON (i.owner,i.id)=(n.owner,%s)""", (owner, item))
+        db.execute("UPDATE items SET due_at=now()-interval '1 minute' WHERE owner=%s AND id=%s",(owner,item))
+    client.put("/me", json={"budget": 1, "timezone": "UTC"}).raise_for_status()
+    plan = client.get("/revision/plan").json()
+    assert plan["due_count"] == 81 and plan["items"][0]["id"] == item

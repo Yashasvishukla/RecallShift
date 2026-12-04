@@ -8,9 +8,10 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .candidates import add_candidate
+from .contexts import schedule_source
 from .extraction import grok_model, propose, run_extraction
 from .embeddings import VERSION, EmbeddingUnavailable, embed
-from .parsing import ImportFailure, chunks, fetch_page, pdf_pages
+from .parsing import ImportFailure, chunks, fetch_page, pdf_pages, store_chunks
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 180
@@ -31,9 +32,14 @@ def scope(db, owner):
 
 def claim(db):
     with db.transaction():
-        job = db.execute("""SELECT owner,source_id,stage,attempts FROM import_jobs
+        job = db.execute("""SELECT owner,source_id,stage,attempts,reindex_only FROM import_jobs
             WHERE status IN ('queued','running') AND available_at<=now()
             ORDER BY available_at,source_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
+        if not job and os.getenv("QWEN_EMBEDDINGS_URL"):
+            job = db.execute("""SELECT owner,source_id,'embed' AS stage,0 AS attempts,true AS reindex_only
+                FROM import_jobs WHERE status='ready' AND available_at<=now()
+                    AND (indexed_version IS NULL OR indexed_version<%s OR indexed_version>%s)
+                ORDER BY available_at,source_id FOR UPDATE SKIP LOCKED LIMIT 1""", (VERSION, VERSION)).fetchone()
         if not job:
             return None
         key = (job["owner"], job["source_id"])
@@ -44,9 +50,9 @@ def claim(db):
             return {}
         job["token"] = uuid4()
         job["attempts"] += 1
-        db.execute("""UPDATE import_jobs SET status='running', token=%s, attempts=%s, message=NULL,
+        db.execute("""UPDATE import_jobs SET stage=%s,reindex_only=%s,status='running', token=%s, attempts=%s, message=NULL,
             available_at=now()+make_interval(secs=>%s),version=version+1
-            WHERE owner=%s AND source_id=%s""", (job["token"], job["attempts"], LEASE_SECONDS, *key))
+            WHERE owner=%s AND source_id=%s""", (job["stage"], job["reindex_only"], job["token"], job["attempts"], LEASE_SECONDS, *key))
         return job
 
 
@@ -69,10 +75,9 @@ def parse_source(data):
 
 def save_parsed(db, key, parsed):
     passages, final_url, original = parsed
-    with db.cursor() as cursor:
-        cursor.executemany("""INSERT INTO source_chunks(owner,source_id,ordinal,page,start_offset,end_offset,passage)
-            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-            [(*key, index, *row) for index, row in enumerate(passages)])
+    store_chunks(db, key, passages)
+    if db.execute("SELECT schedule_contexts FROM source_imports WHERE owner=%s AND source_id=%s", key).fetchone()["schedule_contexts"]:
+        schedule_source(db, key)
     if final_url:
         db.execute("""UPDATE source_imports SET final_url=%s,blob=%s WHERE owner=%s AND source_id=%s""",
                    (final_url, original, *key))
@@ -82,10 +87,9 @@ def build_embeddings(passages):
     if not passages:
         return []
     try:
-        vectors = embed([row["passage"] for row in passages], timeout=INDEX_BATCH_TIMEOUT)
+        vectors = embed([f'{row["title"]}\n\n{row["passage"]}' for row in passages], timeout=INDEX_BATCH_TIMEOUT)
     except EmbeddingUnavailable:
-        raise ImportFailure("Semantic indexing is unavailable. Keyword search is ready. Retry to add semantic search.",
-                            retry=True) from None
+        raise ImportFailure("Semantic indexing is unavailable. Keyword search is ready.", retry=True) from None
     if vectors is None:
         return None
     return list(zip((row["ordinal"] for row in passages), vectors, strict=True))
@@ -173,6 +177,7 @@ def process_one(db):
     stage = job["stage"]
     failure = None
     message = None
+    backoff = 0
     try:
         with db.transaction():
             scope(db, job["owner"])
@@ -184,8 +189,8 @@ def process_one(db):
                     WHERE (s.owner,s.id)=(%s,%s)""", key).fetchone()
             elif stage == "embed":
                 # Store each batch before yielding the job so retries only see unfinished passages.
-                data = db.execute("""SELECT ordinal,passage FROM source_chunks
-                    WHERE owner=%s AND source_id=%s
+                data = db.execute("""SELECT c.ordinal,c.passage,s.title FROM source_chunks c JOIN sources s
+                    ON (s.owner,s.id)=(c.owner,c.source_id) WHERE c.owner=%s AND c.source_id=%s
                         AND (embedding IS NULL OR embedding_version IS DISTINCT FROM %s)
                     ORDER BY ordinal LIMIT %s""", (*key, VERSION, INDEX_BATCH_SIZE + 1)).fetchall()
                 generate = db.execute("""SELECT generate FROM source_imports
@@ -199,7 +204,7 @@ def process_one(db):
             save, next_stage = save_parsed, "embed"
         elif stage == "embed":
             result = build_embeddings(data[:INDEX_BATCH_SIZE])
-            save, next_stage = save_embeddings, "extract" if generate else "done"
+            save, next_stage = save_embeddings, "extract" if generate and not job["reindex_only"] else "done"
             if result is None:
                 message = "Keyword search is ready. Semantic indexing is disabled on this server."
             elif len(data) > INDEX_BATCH_SIZE:
@@ -210,7 +215,14 @@ def process_one(db):
     except psycopg.Error:
         raise
     except ImportFailure as error:
-        failure = error
+        if stage == "embed" and job["attempts"] == MAX_ATTEMPTS and error.retry:
+            # Finish independent extraction. Idle workers retry the missing vectors later.
+            result, save = None, save_embeddings
+            next_stage = "extract" if generate and not job["reindex_only"] else "done"
+            backoff = 300 if next_stage == "done" else 0
+            message = "Keyword search is ready. Semantic indexing will retry in the background."
+        else:
+            failure = error
     except Exception:
         logger.error("Import stage %s stopped unexpectedly", job["stage"])
         failure = ImportFailure("Processing stopped unexpectedly. Retry this import.", retry=True)
@@ -225,9 +237,11 @@ def process_one(db):
                 ("queued" if retry else "failed", str(failure), 2**job["attempts"], *key))
         else:
             message = save(db, key, result) or message
+            if stage == "embed" and result is not None and next_stage != "embed":
+                db.execute("UPDATE import_jobs SET indexed_version=%s WHERE owner=%s AND source_id=%s", (VERSION, *key))
             db.execute("""UPDATE import_jobs SET stage=%s,status=%s,attempts=0,token=NULL,
-                available_at=now(),version=version+1,message=%s WHERE owner=%s AND source_id=%s""",
-                (next_stage, "ready" if next_stage == "done" else "queued", message, *key))
+                available_at=now()+make_interval(secs=>%s),version=version+1,message=%s WHERE owner=%s AND source_id=%s""",
+                (next_stage, "ready" if next_stage == "done" else "queued", backoff, message, *key))
     return True
 
 

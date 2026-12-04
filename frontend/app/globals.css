@@ -536,6 +536,13 @@ main {
 .studio h2 {
   margin-top: 1rem;
 }
+.practice-contexts {
+  padding-inline-start: 1.5rem;
+  overflow-wrap: anywhere;
+}
+.practice-contexts li + li {
+  margin-top: 0.75rem;
+}
 progress {
   width: 100%;
   height: 0.45rem;
@@ -919,3 +926,14 @@ main h1, main h2, main h3, main strong, main summary, main code {
 .connectionmatrix {
   overflow-wrap: anywhere;
 }
+
+.contextgrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1rem;
+  margin: 1rem 0;
+}
+.contextgrid article { padding: 1rem; border: 1px solid var(--line); border-radius: .5rem; overflow-wrap: anywhere; }
+.contextgrid dt { font-weight: 600; margin-top: .75rem; }
+.contextgrid dd { margin: .25rem 0 0; }
+.contextgrid dd p { margin: 0; }

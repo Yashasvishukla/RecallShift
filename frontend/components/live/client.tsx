@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../ui/button";
 
 export type Me = {
@@ -15,6 +15,8 @@ export type ImportStatus = {
   status: "queued" | "running" | "ready" | "failed" | "cancelled";
   version: number;
   message: string | null;
+  passages?: number;
+  indexed_passages?: number;
 };
 export type SourceKind = "note" | "text" | "url" | "pdf";
 export type SourceChunk = {
@@ -50,6 +52,8 @@ export type Note = {
   prompt: string | null;
   reference: string | null;
   due_at: string | null;
+  passage_cards: number;
+  schedule_contexts: boolean;
 };
 export const practiceLabels = { recall: "Recall", connect: "Connect", apply: "Apply" };
 type PracticeMode = keyof typeof practiceLabels;
@@ -65,6 +69,7 @@ export type Evidence = {
 };
 export type Plan = {
   budget: number;
+  retention: { target: number; reviews: number; recalled: number; points: number; recalled_points: number; mean_prediction: number | null };
   due_count: number;
   next_due: string | null;
   items: { id: string; title: string; mode: PracticeMode; reason: string }[];
@@ -83,6 +88,8 @@ type Question = {
   ordinal: number | null;
   mode: PracticeMode;
   reason: string | null;
+  contexts: { title: string; prompt: string }[];
+  points: { label: string; text: string; context?: string }[];
   evidence: Evidence[];
 };
 export type Session = {
@@ -116,6 +123,7 @@ export type Attempt = {
   revealed_at: string;
   source_version: number;
   algorithm: string;
+  point_results: { total: number; correct: number; points: { text: string; context?: string; recalled: boolean }[] } | null;
 };
 
 export function clearDrafts() {
@@ -177,7 +185,8 @@ export function useResource<T>(path: string, owner?: string) {
       current = false;
     };
   }, [path, owner, sequence]);
-  return { value, setValue, error, retry: () => setSequence((s) => s + 1) };
+  const retry = useCallback(() => setSequence((s) => s + 1), []);
+  return { value, setValue, error, retry };
 }
 
 export function Waiting({
