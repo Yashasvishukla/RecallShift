@@ -114,6 +114,7 @@ export function ImportedSource({
           {stageText[job.stage]}
         </p>
         {job.message && <p>{job.message}</p>}
+        {!!job.passages && <p>{job.indexed_passages} of {job.passages} passages have a current embedding.</p>}
         {progressError && <p role="status">{progressError}</p>}
         {error}
         <div className="links">
@@ -130,6 +131,9 @@ export function ImportedSource({
         <>
           <Passages note={note} chunks={note.chunks} />
           <Panel title="Practice questions">
+            {note.schedule_contexts && note.passage_cards > 0 && <p><Link href="/revision">
+              {note.passage_cards} passage {note.passage_cards === 1 ? "question" : "questions"} in revision
+            </Link></p>}
             {note.candidates?.map((candidate) => (
               <CandidateReview key={candidate.id + ":" + candidate.version} me={me} path={path}
                 candidate={candidate} chunk={note.chunks?.find((chunk) => chunk.ordinal === candidate.ordinal)}

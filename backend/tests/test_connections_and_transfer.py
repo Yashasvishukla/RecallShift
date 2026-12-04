@@ -103,8 +103,7 @@ def test_private_connections_keep_direction_and_suppress_dismissed_duplicates():
     assert first["id"] != second["id"]
 
 
-def test_failed_connection_replay_and_capped_transfer_priority(monkeypatch):
-    monkeypatch.delenv("GRAPH_PRIORITY_EXPERIMENT", raising=False)
+def test_failed_connection_replay_and_capped_transfer_priority():
     client, _, _ = learner()
     owner = client.get("/me").json()["id"]
     left = concept(client, "B-tree", "B-trees order keys for contiguous range scans.")
@@ -143,21 +142,19 @@ def test_failed_connection_replay_and_capped_transfer_priority(monkeypatch):
         set_due(owner, id_due, -1500 if i == 0 else -50 + i)
     set_due(owner, edge_item, -1)
     client.put("/me", json={"budget": 5, "timezone": "UTC"}).raise_for_status()
-    control = client.get("/revision/plan").json()
-    assert control["policy"] == "fsrs-v1" and len(control["items"]) == 5
-    assert edge_item not in {row["id"] for row in control["items"]}
-
-    monkeypatch.setattr(planning, "policy_for", lambda owner: planning.GRAPH_POLICY)
-    variant = client.get("/revision/plan").json()
-    assert variant["policy"] == "graph-v1" and variant["displaced_due"] == 1 and len(variant["items"]) == 5
-    assert variant["items"][0]["id"] == control["items"][0]["id"]
-    promoted = variant["items"][1]
+    plan = client.get("/revision/plan").json()
+    assert plan["policy"] == planning.POLICY and plan["displaced_due"] == 1 and len(plan["items"]) == 5
+    assert plan["items"][0]["reason"] == "Overdue recall"
+    promoted = next(item for item in plan["items"] if item["id"] == edge_item)
     assert (promoted["id"], promoted["mode"]) == (edge_item, "apply")
     assert "Previously missed" in promoted["reason"]
 
     path = session(client)
-    shown = change(client, path, "reveal", "A mechanism for an overdue recall question")
-    client.post(path + "/attempts", json=attempt(shown, "Easy")).raise_for_status()
+    for item in plan["items"]:
+        if item["id"] == edge_item:
+            break
+        shown = change(client, path, "reveal", "A mechanism for a recall question")
+        client.post(path + "/attempts", json=attempt(shown, "Easy")).raise_for_status()
     question = client.get(path).json()["question"]
     assert question["prompt"] == body["comparison"]["scenarios"][0]["prompt"]
     assert question["reference"] is None
@@ -168,6 +165,87 @@ def test_failed_connection_replay_and_capped_transfer_priority(monkeypatch):
     assert applied["prompt"] == question["prompt"] and applied["practice_mode"] == "apply"
     assert applied["scenario_index"] == 0
     set_due(owner, edge_item, -60)
-    assert client.get("/revision/plan").json()["items"][0]["scenario"] == 1
+    assert next(item for item in client.get("/revision/plan").json()["items"] if item["id"] == edge_item)["scenario"] == 1
     decision(client, id, "suggested", 2).raise_for_status()
     assert edge_item not in {row["id"] for row in client.get("/revision/plan").json()["items"]}
+
+
+def test_shared_stack_schedules_source_backed_transfer_after_recall(monkeypatch):
+    client, _, _ = learner()
+    other, _, _ = learner()
+    owner = client.get("/me").json()["id"]
+    left = concept(client, "Cache misses", "Redis holds hot keys while Postgres stores durable product records.")
+    right = concept(client, "Event ingestion", "Redis buffers incoming events and PostgreSQL keeps the final batch.")
+    concept(other, "Different learner", "Redis tracks session expiration and PostgreSQL stores accounts.")
+
+    edges = client.get("/connections?decision=approved").json()["items"]
+    assert len(edges) == 1 and edges[0]["kind"] == "shared_technology"
+    assert edges[0]["matched_terms"] == ["PostgreSQL", "Redis"]
+    edge = edges[0]["id"]
+    assert client.get(f"/connections?decision=approved&concept={right}").json()["items"] == edges
+    assert other.get(f"/connections/{edge}").status_code == 404
+    assert other.get("/connections?decision=approved").json()["items"] == []
+    assert client.get("/revision/plan").json()["due_count"] == 2
+
+    path = session(client)
+    recalls = {}
+    for endpoint in (left, right):
+        shown = change(client, path, "reveal", "A recalled explanation")
+        assert shown["question"]["id"] == endpoint
+        recalls[endpoint] = client.post(path + "/attempts", json=attempt(shown, "Easy")).raise_for_status().json()
+    last_review = datetime.fromisoformat(client.get("/history").json()[0]["reviewed_at"])
+    waiting = client.get("/revision/plan").json()
+    assert waiting["due_count"] == 0
+    assert datetime.fromisoformat(waiting["next_due"]) == last_review + timedelta(days=1)
+
+    monkeypatch.setattr(planning, "TRANSFER_DELAY", timedelta())
+    transfer = client.get("/revision/plan").json()["items"]
+    assert len(transfer) == 1 and transfer[0]["mode"] == "apply" and transfer[0]["scenario"] == 0
+    item_id = transfer[0]["id"]
+    path = session(client)
+    question = client.get(path).json()["question"]
+    assert "PostgreSQL and Redis" in question["prompt"] and question["reference"] is None
+    assert not question["evidence"] and "hot keys" not in question["prompt"]
+    shown = change(client, path, "miss")
+    assert "hot keys" in shown["question"]["reference"] and "final batch" in shown["question"]["reference"]
+    assert {source["source_id"] for source in shown["question"]["evidence"]} == {left, right}
+    client.post(path + "/attempts", json=attempt(shown, "Again")).raise_for_status()
+    set_due(owner, item_id, -1)
+    assert client.get("/revision/plan").json()["items"][0]["scenario"] == 0
+    path = session(client)
+    shown = change(client, path, "reveal", "The cache and event buffer serve different workloads.")
+    client.post(path + "/attempts", json=attempt(shown, "Good")).raise_for_status()
+    set_due(owner, item_id, -1)
+    assert client.get("/revision/plan").json()["items"][0]["scenario"] == 1
+    path = session(client)
+    next_question = client.get(path).json()["question"]
+    assert [context["title"] for context in next_question["contexts"]] == ["Event ingestion", "Cache misses"]
+    change(client, path, "pause", "A draft on a discarded connection.")
+    decision(client, edge, "dismissed", 1).raise_for_status()
+    saved = client.get(path).json()
+    assert saved["status"] == "complete" and saved["answer"] == ""
+    assert client.get("/revision/plan").json()["items"] == []
+    assert client.get("/connections?decision=approved").json()["items"] == []
+    for endpoint, receipt in recalls.items():
+        assert client.get(f"/sources/{endpoint}").json()["due_at"] == receipt["due_at"]
+
+
+def test_backfill_discovers_related_existing_concepts_once():
+    client, _, _ = learner()
+    owner = client.get("/me").json()["id"]
+    left = concept(client, "Ordered reads", "Ordered indexes support efficient contiguous range scans.")
+    # Simulate a concept that was approved before discovery was available.
+    with psycopg.connect(os.environ["DATABASE_URL"]) as db:
+        db.execute("SELECT set_config('app.owner',%s,true)", (owner,))
+        right = uuid4()
+        quote = "Contiguous range scans read ordered index keys sequentially."
+        db.execute("INSERT INTO sources(owner,id,title,passage,decision) VALUES (%s,%s,%s,%s,'approved')",
+                   (owner, right, "Sequential index reads", quote))
+        db.execute("""INSERT INTO items(owner,id,source_id,prompt,reference,state,due_at)
+            SELECT owner,%s,%s,'How are keys read?',%s,state,due_at FROM items WHERE owner=%s AND id=%s""",
+            (right, right, quote, owner, left))
+    for _ in range(2):
+        edges = client.get("/connections").json()["items"]
+        assert len(edges) == 1 and edges[0]["kind"] == "related_to"
+    decision(client, edges[0]["id"], "approved", 1).raise_for_status()
+    assert client.get("/revision/plan").json()["due_count"] == 2

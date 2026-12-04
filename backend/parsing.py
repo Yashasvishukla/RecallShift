@@ -137,14 +137,24 @@ def chunks(pages):
         while start < len(page):
             end = min(start + CHUNK_SIZE, len(page))
             if end < len(page):
-                boundary = max(page.rfind("\n", start + CHUNK_SIZE // 2, end),
-                               page.rfind(" ", start + CHUNK_SIZE // 2, end))
+                lower = start + CHUNK_SIZE // 2
+                boundary = max(page.rfind("\n", lower, end), page.rfind(". ", lower, end),
+                               page.rfind("? ", lower, end), page.rfind("! ", lower, end))
+                if boundary == -1:
+                    boundary = page.rfind(" ", lower, end)
                 if boundary != -1:
                     end = boundary + 1
             section = page[start:end]
             if section.strip():
                 yield (page_number, start, end, section)
             start = end
+
+
+def store_chunks(db, key, passages):
+    with db.cursor() as cursor:
+        cursor.executemany("""INSERT INTO source_chunks(owner,source_id,ordinal,page,start_offset,end_offset,passage)
+            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            [(*key, index, *row) for index, row in enumerate(passages)])
 
 
 if __name__ == "__main__":

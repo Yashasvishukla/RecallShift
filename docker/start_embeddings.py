@@ -9,7 +9,7 @@ from backend.embeddings import MODEL, REVISION
 def start():
     ready = Path(os.environ["HF_HOME"], f"{REVISION}.ready")
     if not ready.is_file():
-        snapshot_download(MODEL, revision=REVISION)
+        snapshot_download(MODEL, revision=REVISION, allow_patterns=["*.json", "*.txt", "model.safetensors"])
         ready.touch()
 
     os.environ["HF_HUB_OFFLINE"] = "1"

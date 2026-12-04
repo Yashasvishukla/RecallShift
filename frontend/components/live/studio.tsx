@@ -61,6 +61,7 @@ function Question({
   const [pending, setPending] = useState<{
     key: string;
     rating: Rating;
+    recalled_points?: number[];
   } | null>(() => {
     try {
       return JSON.parse(localStorage.getItem(storage + ":rating") || "null");
@@ -69,6 +70,7 @@ function Question({
     }
   });
   const { busy, run, error } = useAction();
+  const [checked, setChecked] = useState<number[]>(pending?.recalled_points ?? []);
   const [localSaved, setLocalSaved] = useState(answer !== s.answer);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -98,7 +100,7 @@ function Question({
     else update(saved);
   }
   async function rate(rating: Rating) {
-    const intent = pending ?? { key: crypto.randomUUID(), rating };
+    const intent = pending ?? { key: crypto.randomUUID(), rating, recalled_points: checked };
     setPending(intent);
     localStorage.setItem(storage + ":rating", JSON.stringify(intent));
     await api(
@@ -163,12 +165,26 @@ function Question({
         <h1 ref={heading} tabIndex={-1}>
           {q.prompt}
         </h1>
+        {!!q.contexts?.length && (
+          <ol className="practice-contexts" aria-label="Practice contexts">
+            {q.contexts.map((context, index) => <li key={index}>
+              <strong>{context.title}</strong>
+              <p>{context.prompt}</p>
+            </li>)}
+          </ol>
+        )}
         {s.revealed ? (
           <>
             <h2>Your answer</h2>
             <p className="answer">{s.missed ? "Couldn’t recall" : s.answer}</p>
-            <h2>{q.mode === "apply" ? "Decision rubric" : "Reference answer"}</h2>
-            <blockquote className="answer">{q.reference}</blockquote>
+            <fieldset disabled={busy || !!pending || s.missed}>
+              <legend>Which points did your answer include?</legend>
+              {q.points.map((point, index) => <label className="check" key={index}>
+                <input type="checkbox" checked={checked.includes(index)} onChange={(event) =>
+                  setChecked(event.target.checked ? [...checked, index] : checked.filter((i) => i !== index))} />
+                <span>{point.context && <strong>{point.context} · </strong>}{point.text}</span>
+              </label>)}
+            </fieldset>
             {q.evidence.length ? <EvidencePassages evidence={q.evidence} newTab /> : <details>
               <summary>Source · {q.title}{q.page && " · Page " + q.page}</summary>
               <p className="answer">{q.passage}</p>
@@ -180,13 +196,15 @@ function Question({
             </details>}
             <fieldset disabled={busy}>
               <legend>{q.mode === "recall" ? "Self-rate your recall" : "Self-rate your answer"}</legend>
+              <p>Choose Again if you missed a point. For a complete answer, choose Hard for effortful recall,
+                Good for solid recall, or Easy for immediate recall.</p>
               <div className="links">
                 {(["Again", "Hard", "Good", "Easy"] as const).map((r) => (
                   <Button
                     key={r}
                     variant="secondary"
                     disabled={
-                      (s.missed && r !== "Again") ||
+                      ((s.missed || checked.length < q.points.length) && r !== "Again" && !pending) ||
                       (!!pending && r !== pending.rating)
                     }
                     onClick={() => void run(() => rate(r))}
