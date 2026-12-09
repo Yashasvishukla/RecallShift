@@ -6,10 +6,10 @@ import { Button } from "../ui/button";
 import { api, Candidate, ImportStatus, Me, Note, SourceChunk, useAction } from "./client";
 
 const stageText = {
-  parse: "Reading source",
-  embed: "Building the search index",
-  extract: "Preparing practice suggestions",
-  done: "Processing complete",
+  parse: "Reading source and extracting passages",
+  embed: "Indexing passages for search",
+  extract: "Preparing Grok suggestions",
+  done: "Source ready",
 };
 
 function active(job: ImportStatus) {
@@ -37,7 +37,7 @@ export function ImportedSource({
     let refreshing = false;
     const stream = new EventSource("/api" + path + "/events?expected_owner=" + encodeURIComponent(me.id));
     function update(next: ImportStatus) {
-      if (!stopped) setJob((previous) => next.version > previous.version ? next : previous);
+      if (!stopped) setJob((previous) => next.version >= previous.version ? { ...previous, ...next } : previous);
     }
     async function refresh() {
       if (stopped || refreshing) return;
@@ -57,8 +57,8 @@ export function ImportedSource({
     }
     function apply(next: ImportStatus) {
       if (next.version <= initialJob.version) return;
-      if (active(next)) update(next);
-      else void refresh();
+      if (!active(next) || (initialJob.stage === "parse" && next.stage !== "parse")) void refresh();
+      else update(next);
     }
     stream.onmessage = (event) => apply(JSON.parse(event.data) as ImportStatus);
     const timer = window.setInterval(async () => {
@@ -108,41 +108,40 @@ export function ImportedSource({
       <Title category="Private import" title={note.title} />
       <Panel title="Import progress">
         <p role="status">
-          {job.status === "queued" ? "Waiting for a worker · " : ""}
+          {job.status === "queued" ? "Queued · " : ""}
           {job.status === "failed" ? "Processing stopped · " : ""}
           {job.status === "cancelled" ? "Cancelled · " : ""}
           {stageText[job.stage]}
         </p>
         {job.message && <p>{job.message}</p>}
-        {!!job.passages && <p>{job.indexed_passages} of {job.passages} passages have a current embedding.</p>}
+        <PassageProgress job={job} />
         {progressError && <p role="status">{progressError}</p>}
         {error}
         <div className="links">
           {isActive && <Button variant="secondary" disabled={busy} onClick={() => void run(() => change("cancel"))}>Cancel import</Button>}
           {["failed", "cancelled"].includes(job.status) && (
             <>
-              <Button disabled={busy} onClick={() => void run(() => change("retry"))}>Retry import</Button>
-              <Link href="/knowledge/new">Paste the source as a note</Link>
+              <Button disabled={busy} onClick={() => void run(() => change("retry"))}>
+                {job.stage === "extract" ? "Retry Grok suggestions" : job.stage === "embed" ? "Retry indexing" : "Retry import"}
+              </Button>
+              {job.stage === "parse" && <Link href="/knowledge/new">Paste the source as a note</Link>}
             </>
           )}
         </div>
       </Panel>
       {!!note.chunks?.length && (
         <>
-          <Passages note={note} chunks={note.chunks} />
-          <Panel title="Practice questions">
-            {note.schedule_contexts && note.passage_cards > 0 && <p><Link href="/revision">
-              {note.passage_cards} passage {note.passage_cards === 1 ? "question" : "questions"} in revision
-            </Link></p>}
+          <Panel title="Revision">
+            <PracticeSummary note={note} />
             {note.candidates?.map((candidate) => (
               <CandidateReview key={candidate.id + ":" + candidate.version} me={me} path={path}
                 candidate={candidate} chunk={note.chunks?.find((chunk) => chunk.ordinal === candidate.ordinal)}
                 pdf={note.kind === "pdf"} onSaved={saveCandidate} />
             ))}
             <WriteQuestion me={me} path={path} chunks={note.chunks} onSaved={saveCandidate} />
-            {note.candidates?.some((candidate) => candidate.decision === "approved") && (
-              <p><Link href="/revision">Open revision plan</Link></p>
-            )}
+          </Panel>
+          <Panel title="Source material">
+            <Passages note={note} chunks={note.chunks} />
           </Panel>
         </>
       )}
@@ -150,17 +149,39 @@ export function ImportedSource({
   );
 }
 
+export function PracticeSummary({ note }: { note: Note }) {
+  if (note.passage_cards > 0) return <p><Link href="/revision">
+    {note.passage_cards} {note.passage_cards === 1 ? "question" : "questions"} added to revision
+  </Link></p>;
+  if (note.decision === "approved") return null;
+  return <p>{note.schedule_contexts
+    ? "Saved to your library. No questions have been added to revision."
+    : "Saved to your library."}</p>;
+}
+
+export function PassageProgress({ job }: { job: ImportStatus }) {
+  if (!job.passages) return null;
+  return <p>
+    {job.passages} {job.passages === 1 ? "passage" : "passages"} extracted
+    {job.stage === "embed" && job.indexed_passages !== undefined
+      ? ` · ${job.indexed_passages} of ${job.passages} indexed for semantic search`
+      : (job.indexed_passages ?? 0) > 0 && ` · ${job.indexed_passages} indexed for semantic search`}
+  </p>;
+}
+
 function passageName(chunk: SourceChunk, pdf: boolean) {
   return (pdf ? "Page " + chunk.page + " · " : "") + "Passage " + (chunk.ordinal + 1);
 }
 
-function Passages({ note, chunks }: { note: Note; chunks: SourceChunk[] }) {
+export function Passages({ note, chunks }: { note: Note; chunks: SourceChunk[] }) {
   useEffect(() => {
     function openAnchor() {
       const id = location.hash.slice(1);
       if (!/^passage-\d+$/.test(id)) return;
       const passage = document.getElementById(id);
       if (passage instanceof HTMLDetailsElement) {
+        const list = passage.parentElement;
+        if (list instanceof HTMLDetailsElement) list.open = true;
         passage.open = true;
         passage.scrollIntoView();
       }
@@ -171,16 +192,19 @@ function Passages({ note, chunks }: { note: Note; chunks: SourceChunk[] }) {
   }, [chunks]);
 
   return (
-    <Panel title="Source passages">
+    <>
       {note.final_url && <p><a href={note.final_url} target="_blank" rel="noreferrer">Open original page</a></p>}
       {note.kind === "pdf" && <p><a href={"/api/sources/" + note.id + "/file"} download>Download {note.location}</a></p>}
-      {chunks.map((chunk) => (
-        <details key={chunk.ordinal} id={"passage-" + chunk.ordinal}>
-          <summary>{passageName(chunk, note.kind === "pdf")}</summary>
-          <blockquote className="answer">{chunk.passage}</blockquote>
-        </details>
-      ))}
-    </Panel>
+      <details>
+        <summary>Inspect {chunks.length} {chunks.length === 1 ? "passage" : "passages"}</summary>
+        {chunks.map((chunk) => (
+          <details key={chunk.ordinal} id={"passage-" + chunk.ordinal}>
+            <summary>{passageName(chunk, note.kind === "pdf")}</summary>
+            <blockquote className="answer">{chunk.passage}</blockquote>
+          </details>
+        ))}
+      </details>
+    </>
   );
 }
 
@@ -244,7 +268,7 @@ function WriteQuestion({ me, path, chunks, onSaved }: {
   const selected = chunks.find((chunk) => chunk.ordinal === ordinal) ?? chunks[0];
   return (
     <details>
-      <summary>Write a question</summary>
+      <summary>Write your own question</summary>
       <form onChange={() => { key.current = ""; }} onSubmit={(event) => {
         event.preventDefault();
         const form = event.currentTarget;

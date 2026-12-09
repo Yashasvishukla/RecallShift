@@ -8,6 +8,9 @@ export type Me = {
   budget: number;
   timezone: string;
   ai_processing: boolean;
+  brief_provider: "groq" | "xai" | null;
+  formatter_provider: "groq" | "xai";
+  review_time: string;
 };
 export type ImportStatus = {
   id: string;
@@ -89,8 +92,9 @@ type Question = {
   mode: PracticeMode;
   reason: string | null;
   contexts: { title: string; prompt: string }[];
-  points: { label: string; text: string; context?: string }[];
+  points: { label: string; text: string; context?: string; context_id?: string }[];
   evidence: Evidence[];
+  can_load_examples: boolean;
 };
 export type Session = {
   id: string;
@@ -233,4 +237,14 @@ export function date(value: string, me: Me) {
     timeStyle: "short",
     timeZone: me.timezone,
   }).format(new Date(value));
+}
+
+export function localDateISO(timeZone: string, value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+    .formatToParts(value);
+  return ["year", "month", "day"].map((part) => parts.find(({ type }) => type === part)?.value).join("-");
+}
+
+export function calendarHref(value: string, me: Me) {
+  return "/calendar?day=" + localDateISO(me.timezone, new Date(value));
 }

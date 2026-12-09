@@ -10,21 +10,32 @@ const fixed = [
   "/connections",
   "/connections/new",
   "/graph",
+  "/calendar",
   "/settings",
   "/onboarding",
   "/revision/history",
 ];
 const uuid = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
+const sourceId = new RegExp("^" + uuid + "$");
 const record = new RegExp(
-  "^/(?:(?:sources|connections)/" + uuid + "|revision/session/" + uuid + "(?:/results)?)$",
+  "^/(?:(?:sources|connections)/" + uuid + "|revision/read/" + uuid + "|revision/session/" + uuid + "(?:/results)?)$",
 );
 
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ segments: string[] }>;
+  searchParams: Promise<{ source?: string | string[]; day?: string | string[] }>;
 }) {
   const path = "/" + (await params).segments.join("/");
   if (!fixed.includes(path) && !record.test(path)) notFound();
-  return <Workspace key={path} path={path} />;
+  const query = await searchParams;
+  const source = path === "/graph" ? query.source : undefined;
+  const date = path === "/calendar" && typeof query.day === "string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(query.day) && Number(query.day.slice(0, 4)) >= 1902 &&
+    Number(query.day.slice(0, 4)) <= 9996 ? new Date(query.day + "T12:00:00Z") : null;
+  const day = date && Number.isFinite(+date) && date.toISOString().slice(0, 10) === query.day ? query.day : undefined;
+  const focus = typeof source === "string" && sourceId.test(source) ? source : undefined;
+  return <Workspace key={path} path={path} focus={focus} day={day} />;
 }

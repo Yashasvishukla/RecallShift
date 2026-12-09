@@ -12,9 +12,10 @@ from fsrs import Card, Rating
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import candidates, connections, contexts, imports, planning, progress, retrieval
+from . import calendar, candidates, connections, contexts, imports, planning, progress, reading, retrieval, revision, source_graph
 from .auth import DB, User, router
 from .candidates import Decision
+from .extraction import GrokUnavailable, grok_model, reserve_generation
 from .imports import Note, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
 from .parsing import chunks, store_chunks
 
@@ -26,6 +27,9 @@ app.include_router(candidates.router)
 app.include_router(connections.router)
 app.include_router(contexts.router)
 app.include_router(imports.router)
+app.include_router(reading.router)
+app.include_router(source_graph.router)
+app.include_router(calendar.router)
 scheduler = planning.scheduler
 ALGORITHM = "py-fsrs/6.3.0"
 
@@ -71,7 +75,10 @@ def capture(user: User, db: DB, response: Response,
         key = (user, data.id)
         db.execute("""INSERT INTO source_imports(owner,source_id,fingerprint,generate,consent_version,schedule_contexts)
             VALUES (%s,%s,%s,false,0,%s)""", (*key, f"note:{data.id}", data.schedule_contexts))
-        store_chunks(db, key, chunks([data.passage]))
+        passages = list(chunks([data.passage]))
+        store_chunks(db, key, passages)
+        reading.save_digest(db, key, [{"ordinal": i, "passage": row[3]} for i, row in enumerate(passages)], data.title)
+        calendar.ensure_slot(db, *key)
         if data.schedule_contexts:
             contexts.schedule_source(db, key)
         semantic = bool(os.getenv("QWEN_EMBEDDINGS_URL"))
@@ -103,10 +110,12 @@ def source(id: UUID, user: User, db: DB):
         LEFT JOIN source_imports m ON (s.owner,s.id)=(m.owner,m.source_id)
         WHERE s.owner=%s AND s.id=%s""", (user, id)).fetchone())
     row["job"] = job_status(db, user, id)
+    row["chunks"] = db.execute("""SELECT ordinal,page,start_offset,end_offset,passage FROM source_chunks
+        WHERE owner=%s AND source_id=%s ORDER BY ordinal""", (user, id)).fetchall()
+    reading_row = reading.read_source(db, user, id)
+    row["digest"] = reading.digest_response(reading_row, reading.source_highlights(db, user, reading_row, row["chunks"]))
     if row["kind"] != "note":
         row["candidates"] = candidates.candidate_list(db, (user, id))
-        row["chunks"] = db.execute("""SELECT ordinal,page,start_offset,end_offset,passage FROM source_chunks
-            WHERE owner=%s AND source_id=%s ORDER BY ordinal""", (user, id)).fetchall()
     return row
 
 
@@ -201,8 +210,14 @@ def practice_content(item, queue_entry, edge, endpoints):
 def review_points(reference, edge, endpoints, entry):
     if edge and edge["kind"] in ("shared_technology", "related_to"):
         ordered = reversed(endpoints) if entry.get("scenario") else endpoints
-        return [{**point, "context": e["title"]} for e in ordered for point in contexts.answer_points(e["quote"])]
+        return [{**point, "context": e["title"], "context_id": str(e["id"])}
+                for e in ordered for point in contexts.answer_points(e["quote"])]
     return contexts.answer_points(reference)
+
+
+def ai_preferences(db, user):
+    return db.execute("""SELECT ai_processing AND brief_provider='xai' AS ai_processing,ai_consent_version
+        FROM learners WHERE id=%s""", (user,)).fetchone()
 
 
 @app.get("/sessions/{id}")
@@ -229,7 +244,9 @@ def session(id: UUID, user: User, db: DB):
                         revision=item["revision"], prompt_version=1, mode=item.get("mode", "recall"),
                         reason=item.get("reason"), contexts=contexts,
                         evidence=endpoints if result["revealed"] else [],
-                        points=review_points(reference, edge, endpoints, item) if result["revealed"] else [])
+                        points=review_points(reference, edge, endpoints, item) if result["revealed"] else [],
+                        can_load_examples=(result["revealed"] and all(grok_model())
+                                           and ai_preferences(db, user)["ai_processing"]))
         result["question"] = question
     return result
 
@@ -245,6 +262,46 @@ def practice_edge(db, user, connection_id):
 class Change(BaseModel):
     version: int
     cursor: int
+
+
+def require_revealed_session(row, data):
+    if (row["status"] != "active" or not row["revealed_at"]
+        or data.cursor != row["cursor"] or data.version != row["version"]):
+        conflict("Reveal the current answer before requesting examples.")
+
+
+@app.post("/sessions/{id}/revision-examples")
+def revision_examples(id: UUID, data: Change, user: User, db: DB):
+    require_revealed_session(load_session(user, id, db), data)
+    settings = ai_preferences(db, user)
+    if not settings["ai_processing"]:
+        raise HTTPException(403, "Enable Grok in Settings to request revision examples.")
+    model, secret = grok_model()
+    if not model or not secret:
+        raise HTTPException(503, "Grok is unavailable. You can continue with the reference answer.")
+    question = session(id, user, db)["question"]
+    if not question or not question["reference"]:
+        conflict()
+    prompt, reference = question["prompt"], question["reference"]
+    excerpts = revision.source_excerpts(db, user, reference, prompt)
+    if not excerpts:
+        return {"entries": []}
+    require_revealed_session(load_session(user, id, db), data)
+    if ai_preferences(db, user) != settings:
+        conflict("Grok permission changed. Reload the saved session to continue.")
+    if reserve_generation(db, user) is None:
+        raise HTTPException(429, "Today's Grok allowance is used. You can continue with the reference answer.")
+    # Commit the allowance before contacting the provider and release DB locks.
+    db.commit()
+    try:
+        entries = revision.select_examples(prompt, reference, excerpts, model, secret)
+    except GrokUnavailable:
+        raise HTTPException(502, "Grok could not load examples. You can continue with the reference answer.") from None
+    db.execute("SELECT set_config('app.owner',%s,true)", (str(user),))
+    require_revealed_session(load_session(user, id, db), data)
+    if ai_preferences(db, user) != settings:
+        conflict("Grok permission changed. Reload the saved session to continue.")
+    return {"entries": entries}
 
 
 class Draft(Change):

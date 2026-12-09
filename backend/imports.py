@@ -3,7 +3,7 @@ import binascii
 import hashlib
 import json
 from typing import Annotated, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -49,6 +49,7 @@ class TextImport(ImportSource):
 
 class URLImport(ImportSource):
     kind: Literal["url"]
+    title: Title | None = None
     url: str = Field(min_length=1, max_length=2048)
 
 
@@ -105,7 +106,7 @@ def enqueue(data: ImportSource, user, db):
         data.generate, *([True] if data.schedule_contexts else []),
     ], ensure_ascii=False).encode()).hexdigest()
     # Serialize capture receipts for this owner so concurrent duplicates resolve to one import.
-    preferences = db.execute("""SELECT ai_processing,ai_consent_version FROM learners
+    preferences = db.execute("""SELECT ai_processing AND brief_provider='xai' AS ai_processing,ai_consent_version FROM learners
         WHERE id=%s FOR NO KEY UPDATE""", (user,)).fetchone()
     prior = db.execute("""SELECT i.source_id,i.fingerprint FROM import_requests r
         JOIN source_imports i USING(owner,source_id) WHERE r.owner=%s AND r.key=%s""",
@@ -122,13 +123,15 @@ def enqueue(data: ImportSource, user, db):
     if not existing:
         if data.generate and not preferences["ai_processing"]:
             raise HTTPException(422, "Enable AI suggestions in Settings before sending passages to Grok.")
+        derive_title = isinstance(data, URLImport) and data.title is None
+        title = urlsplit(location).hostname[:180] if derive_title else data.title
         inserted = db.execute("""INSERT INTO sources(owner,id,title,passage,kind) VALUES (%s,%s,%s,%s,%s)
-            ON CONFLICT DO NOTHING RETURNING id""", (user, source_id, data.title, passage, data.kind)).fetchone()
+            ON CONFLICT DO NOTHING RETURNING id""", (user, source_id, title, passage, data.kind)).fetchone()
         if not inserted:
             raise HTTPException(409, "This save was already used for different material.")
         db.execute("""INSERT INTO source_imports(owner,source_id,fingerprint,location,blob,generate,
-            consent_version,schedule_contexts) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (user, source_id, fingerprint, location, blob, data.generate, consent_version, data.schedule_contexts))
+            consent_version,schedule_contexts,derive_title) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (user, source_id, fingerprint, location, blob, data.generate, consent_version, data.schedule_contexts, derive_title))
         db.execute("INSERT INTO import_jobs(owner,source_id) VALUES (%s,%s)", (user, source_id))
     db.execute("INSERT INTO import_requests VALUES (%s,%s,%s)", (user, data.id, source_id))
     return source_id

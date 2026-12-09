@@ -322,6 +322,41 @@ def test_capture_schedules_local_contexts_once_and_handles_two_products_in_one_c
     assert client.get("/revision/plan").json()["due_count"] == 5
 
 
+def test_note_passages_favor_paragraph_boundaries_and_keep_exact_offsets():
+    client, _, _ = learner()
+    first = "Architecture. " + "📚 The record carries an identifier. " * 34 + "\r\n\r\n"
+    text = first + ("The second section explains lookup. " * 30).rstrip()
+    note = client.post("/sources", json={"id": str(uuid4()), "title": "Notes", "passage": text})
+    source = client.get("/sources/" + note.raise_for_status().json()["id"]).raise_for_status().json()
+    assert source["passage"] == text
+    assert source["job"]["passages"] == 2
+    assert source["chunks"][0]["passage"] == first
+    for ordinal, chunk in enumerate(source["chunks"]):
+        assert (chunk["ordinal"], chunk["page"]) == (ordinal, 1)
+        assert chunk["passage"] == text[chunk["start_offset"]:chunk["end_offset"]]
+        assert len(chunk["passage"]) <= 1800
+
+
+def test_ingestion_schedules_only_supported_definition_when_no_technology_matches():
+    client, _, _ = learner()
+    quote = "A Bloom filter is a probabilistic data structure that can rule out membership."
+    data = {"id": str(uuid4()), "title": "Membership", "passage": quote, "schedule_contexts": True}
+    for _ in range(2):
+        source = client.post("/sources", json=data).raise_for_status().json()
+        assert source["passage_cards"] == 1
+        assert source["chunks"][0]["passage"] == quote
+    for passage in ("Bloom filters.", "It is a useful structure for filtering some values."):
+        saved = client.post("/sources", json={**data, "id": str(uuid4()), "passage": passage})
+        assert saved.raise_for_status().json()["passage_cards"] == 0
+    path, _ = capture(client, title="Membership", passage=quote, schedule_contexts=True)
+    process(1)
+    imported = client.get(path).raise_for_status().json()
+    assert imported["job"]["stage"] == "embed"
+    assert imported["passage_cards"] == 1
+    assert imported["chunks"][0]["passage"] == quote
+    process(1)
+
+
 def test_background_reindex_recovers_a_keyword_only_note_without_replaying_extraction(monkeypatch):
     client, _, _ = learner()
     data = {"id": str(uuid4()), "kind": "note", "title": "Delivery", "passage": "Kafka stores order events."}

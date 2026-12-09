@@ -1,20 +1,13 @@
 import type { Metadata } from "next";
-import { Shell } from "../components/shell";
+import { LiveShell } from "../components/live/shell";
 import "./globals.css";
+import "./live.css";
+
 export const metadata: Metadata = {
-  title: {
-    default: "RecallShift · Daily practice",
-    template: "%s · RecallShift",
-  },
-  description:
-    "A guided technical revision workspace for recall, connections and application.",
+  title: { default: "RecallShift", template: "%s · RecallShift" },
+  description: "Digest articles, explore connections, and revisit what matters.",
 };
+
 export default function Layout({ children }: { children: React.ReactNode }) {
-  return (
-    <html lang="en">
-      <body>
-        <Shell live>{children}</Shell>
-      </body>
-    </html>
-  );
+  return <html lang="en"><body><LiveShell>{children}</LiveShell></body></html>;
 }

@@ -1,0 +1,58 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
+import { AudioLines, BookOpen, CalendarDays, Layers3, Network, Plus, Settings } from "lucide-react";
+
+const destinations = [
+  { path: "/knowledge", label: "Library", icon: BookOpen },
+  { path: "/revision", label: "Revision", icon: Layers3 },
+  { path: "/calendar", label: "Calendar", icon: CalendarDays },
+  { path: "/graph", label: "Graph", icon: Network },
+];
+
+export function LiveShell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  const router = useRouter();
+  const auth = path === "/login" || path === "/onboarding";
+  useEffect(() => {
+    if (auth) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        if (path === "/knowledge") document.getElementById("library-query")?.focus();
+        else router.push("/knowledge");
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [auth, path, router]);
+
+  const current = path.startsWith("/sources/") || path === "/knowledge" ? "/knowledge"
+    : path.startsWith("/revision") || path === "/dashboard" ? "/revision"
+    : path === "/graph" || path === "/calendar" ? path : "";
+  return <div className={"live-shell" + (auth ? " live-auth" : "")}>
+    <a className="skip" href="#main">Skip to content</a>
+    <header className="live-bar">
+      <div className="live-bar-inner">
+        <Link href="/dashboard" className="live-brand"><span><AudioLines size={21} aria-hidden /></span>RecallShift</Link>
+        {!auth && <>
+          <nav className="live-nav" aria-label="Workspace">
+            {destinations.map(({ path, label, icon: Icon }) => <Link href={path} key={path}
+              aria-current={path === current ? "page" : undefined}><Icon size={18} aria-hidden />{label}</Link>)}
+          </nav>
+          <div className="live-tools">
+            <Link className="live-settings" href="/settings" aria-label="Settings" aria-current={path === "/settings" ? "page" : undefined}>
+              <Settings size={20} aria-hidden />
+            </Link>
+            <Link className="live-add" href="/knowledge/new" aria-current={path === "/knowledge/new" ? "page" : undefined}>
+              <Plus size={18} aria-hidden /><span>Add source</span>
+            </Link>
+          </div>
+        </>}
+      </div>
+    </header>
+    <main id="main" tabIndex={-1} className="live-main">{children}</main>
+  </div>;
+}

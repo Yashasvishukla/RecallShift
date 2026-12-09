@@ -14,6 +14,12 @@ REASON = re.compile(r"\b(because|so that|in order to|to (?:avoid|allow|reduce|pr
 CONDITION = re.compile(r"\b(must|requires?|required|only (?:if|when)|unless|cannot|can't|limited to|however|otherwise|if|when)\b", re.I)
 BREAK = re.compile(r"[\r\n]+|(?<=[.!?;])\s+|\s+(?=(?:because|so that|in order to|unless|only when)\b)", re.I)
 ACTION = re.compile(r"\b(use[sd]?|using|rel(?:y|ies) on|(?:deliver|stream|route|connect|push|send|publish|subscribe|partition|implement|consume|buffer|store|hold|keep|retry|replay|dispatch|require|support|maintain|carry|carries|handle)s?)\b", re.I)
+DEFINITION = re.compile(
+    r"(?:an? |the )?(?P<term>\w[\w.+/#-]*(?:[ -]\w[\w.+/#-]*){0,5}) "
+    r"(?:is (?:defined as |an? |the )|refers to )\S[^\r\n]*[.!?]", re.I,
+)
+SENTENCES = re.compile(r"\S[^\r\n]*?[.!?](?=\s|$)")
+GENERIC_SUBJECTS = {"it", "this", "that", "there", "here", "one", "everything", "problem", "issue", "goal", "result"}
 
 
 def stated_product(quote, technology):
@@ -86,3 +92,21 @@ def schedule_source(db, key):
         prompt = (f'In “{row["title"]}”{location}, what does the source say about {subject}? '
                   'Recall its role, the stated reason and any operating constraint.')
         add_concept(db, key[0], item, key[1], prompt, quote, row["ordinal"])
+    if not seen:
+        schedule_definition(db, key)
+
+
+def schedule_definition(db, key):
+    # Admit one explicit definition when the technology vocabulary yields no card.
+    for row in db.execute("""SELECT c.ordinal,c.start_offset,c.passage,s.title FROM source_chunks c
+        JOIN sources s ON (s.owner,s.id)=(c.owner,c.source_id)
+        WHERE c.owner=%s AND c.source_id=%s ORDER BY c.ordinal""", key):
+        for sentence in SENTENCES.finditer(row["passage"]):
+            quote = sentence[0]
+            match = DEFINITION.fullmatch(quote) if 24 <= len(quote) <= 500 else None
+            if match and match["term"].split()[0].casefold() not in GENERIC_SUBJECTS:
+                offset = row["start_offset"] + sentence.start()
+                item = uuid5(key[1], f'definition:{row["ordinal"]}:{offset}')
+                prompt = f'How does “{row["title"]}” define {match["term"]}?'
+                add_concept(db, key[0], item, key[1], prompt, quote, row["ordinal"])
+                return

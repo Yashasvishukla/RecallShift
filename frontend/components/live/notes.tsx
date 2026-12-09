@@ -1,13 +1,15 @@
 "use client";
+
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { BookOpen } from "lucide-react";
-import { Action, Panel, Title } from "../common";
+import { ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, ChevronRight, FileText, Link2, Network } from "lucide-react";
+import { Action } from "../common";
 import { Button } from "../ui/button";
-import { api, date, ImportStatus, Me, Note, SourceKind, useAction, useResource, Waiting } from "./client";
-
-import { ImportedSource } from "./imports";
+import { api, calendarHref, date, ImportStatus, Me, Note, SourceKind, useAction, useResource, Waiting } from "./client";
+import { Digest, ReadingBrief, PageHeading, SourceLabel, sourceKinds } from "./reading";
 import { LibrarySearch } from "./search";
+
+type SavedSource = SourceLabel & { import_status: ImportStatus["status"] | null };
 
 function readPdf(file: File) {
   if (!file.size || file.size > 5 * 1024 * 1024) {
@@ -21,252 +23,155 @@ function readPdf(file: File) {
   });
 }
 
+const formats = [
+  { value: "url", label: "Article link", icon: Link2 },
+  { value: "text", label: "Paste text", icon: FileText },
+  { value: "pdf", label: "Upload PDF", icon: BookOpen },
+] as const;
+
 export function Capture({ me }: { me: Me }) {
   const key = useRef("");
-  const [kind, setKind] = useState<SourceKind>("note");
+  const [kind, setKind] = useState<SourceKind>("url");
   const { busy, run, error } = useAction();
-  return (
-    <>
-      <Title category="Library" title={kind === "note" ? "Add a private note" : "Add a private source"} />
-      <Panel title="Source material">
-        <form
-          onChange={() => { key.current = ""; }}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const data = new FormData(e.currentTarget);
-            void run(async () => {
-              key.current ||= crypto.randomUUID();
-              const file = data.get("pdf");
-              const source = await api<{ id: string }>(
-                "/sources",
-                "POST",
-                {
-                  id: key.current,
-                  kind,
-                  title: data.get("title"),
-                  generate: data.has("generate"),
-                  schedule_contexts: data.has("schedule_contexts"),
-                  ...(kind === "url" && { url: data.get("url") }),
-                  ...((kind === "note" || kind === "text") && { passage: data.get("passage") }),
-                  ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
-                },
-                me.id,
-              );
-              location.assign("/sources/" + source.id);
-            });
-          }}
-        >
-          <label htmlFor="source-kind">Source type</label>
-          <select id="source-kind" value={kind} disabled={busy}
-            onChange={(event) => {
-              setKind(event.target.value as SourceKind);
-              key.current = "";
-            }}>
-            <option value="note">Write a note</option>
-            <option value="text">Import pasted text</option>
-            <option value="url">Import a public URL</option>
-            <option value="pdf">Upload a PDF</option>
-          </select>
+  return <>
+    <PageHeading title="Add a source">Save something you want to remember.</PageHeading>
+    <div className="capture-card reading-card">
+      <div className="capture-tabs" aria-label="Source type" role="group">
+        {formats.map(({ value, label, icon: Icon }) => <button type="button" key={value} disabled={busy}
+          aria-pressed={kind === value} onClick={() => { setKind(value); key.current = ""; }}>
+          <Icon size={17} aria-hidden /> {label}
+        </button>)}
+      </div>
+      <form className="capture-form" key={kind} onChange={() => { key.current = ""; }} onSubmit={(event) => {
+        event.preventDefault();
+        const fields = new FormData(event.currentTarget);
+        void run(async () => {
+          key.current ||= crypto.randomUUID();
+          const file = fields.get("pdf");
+          const title = String(fields.get("title") ?? "").trim() || (file instanceof File ? file.name.slice(0, 180) : undefined);
+          const input = {
+            id: key.current, kind, title,
+            ...(kind === "url" && { url: String(fields.get("url") ?? "").trim() }),
+            ...(kind === "text" && { passage: fields.get("passage") }),
+            ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
+          };
+          const result = await api<{ id: string }>("/sources", "POST", input, me.id);
+          location.assign("/sources/" + result.id);
+        });
+      }}>
+        {kind === "url" ? <>
+          <label htmlFor="source-url">Article URL</label>
+          <input id="source-url" name="url" type="url" placeholder="https://example.com/article" required maxLength={2048} disabled={busy} />
+        </> : kind === "pdf" ? <>
+          <label htmlFor="source-pdf">PDF file</label>
+          <input id="source-pdf" name="pdf" type="file" accept=".pdf,application/pdf" required disabled={busy} />
+          <small>Text-based PDF, up to 5 MiB and 60 pages.</small>
+        </> : <>
           <label htmlFor="title">Title</label>
           <input id="title" name="title" required maxLength={180} disabled={busy} />
-          {kind === "url" ? (
-            <>
-              <label htmlFor="source-url">Public URL</label>
-              <input id="source-url" name="url" type="url" required maxLength={2048} disabled={busy} />
-            </>
-          ) : kind === "pdf" ? (
-            <>
-              <label htmlFor="source-pdf">PDF file</label>
-              <small>Choose a text-based PDF up to 5 MiB and 60 pages.</small>
-              <input id="source-pdf" name="pdf" type="file" accept=".pdf,application/pdf" required disabled={busy} />
-            </>
-          ) : (
-            <>
-              <label htmlFor="passage">Passage</label>
-              <textarea id="passage" name="passage" required rows={8} maxLength={32000} disabled={busy} />
-            </>
-          )}
-          <label className="check">
-            <input type="checkbox" name="schedule_contexts" defaultChecked disabled={busy} />
-            Schedule recall for technology explanations found in this source
-          </label>
-          {kind !== "note" && me.ai_processing && (
-            <label className="check">
-              <input name="generate" type="checkbox" disabled={busy} />
-              Send selected passages to Grok to suggest practice questions
-            </label>
-          )}
-          {error}
-          <Button disabled={busy}>{busy ? "Saving…" : kind === "note" ? "Save note" : "Start import"}</Button>
-        </form>
-      </Panel>
-    </>
-  );
+          <label htmlFor="passage">Source text</label>
+          <textarea id="passage" name="passage" required rows={7} maxLength={32000} disabled={busy} />
+        </>}
+        {error}
+        <Button disabled={busy}>{busy ? "Saving…" : "Create digest"} <ArrowRight size={18} aria-hidden /></Button>
+      </form>
+    </div>
+  </>;
 }
 
 export function Source({ me, id }: { me: Me; id: string }) {
-  const {
-    value: note,
-    setValue,
-    ...state
-  } = useResource<Note>("/sources/" + id, me.id);
+  const path = "/sources/" + id;
+  const { value: source, setValue, ...state } = useResource<Note & { digest: Digest }>(path, me.id);
   const { busy, run, error } = useAction();
-  const indexing = note?.kind === "note" && ["queued", "running"].includes(note.job?.status ?? "");
+  const processing = source?.job?.status === "queued" || source?.job?.status === "running";
   useEffect(() => {
-    if (!indexing) return;
-    let mounted = true;
-    const timer = window.setInterval(() => {
-      void api<ImportStatus>("/sources/" + id + "/status", "GET", undefined, me.id)
-        .then((job) => {
-          if (mounted) setValue((current) => current?.id === id && job.version > (current.job?.version ?? 0)
-            ? { ...current, job } : current);
-        }).catch(() => {});
-    }, 4000);
-    return () => { mounted = false; window.clearInterval(timer); };
-  }, [id, indexing, me.id, setValue]);
-  if (!note) return <Waiting {...state} />;
-  if (note.kind !== "note" && note.job)
-    return <ImportedSource key={note.id} me={me} note={note} job={note.job} setNote={setValue} />;
-  async function decide(decision: string, fields = {}) {
-    const saved = await api<Note>(
-      "/sources/" + id + "/decisions",
-      "POST",
-      { version: note!.version, decision, ...fields },
-      me.id,
-    );
-    setValue(saved);
-  }
-  return (
-    <>
-      <Title category="Private note" title={note.title} />
-      <Panel title="Original passage">
-        <blockquote>{note.passage}</blockquote>
-        {note.passage_cards > 0 && <p><Link href="/revision">{note.passage_cards} passage {note.passage_cards === 1 ? "question" : "questions"} in revision</Link></p>}
-        {note.job && <p role="status">Search index · {note.job.status}{note.job.message && " · " + note.job.message}</p>}
-        {!!note.job?.passages && <p>{note.job.indexed_passages} of {note.job.passages} passages have a current embedding.</p>}
-        {note.job && ["cancelled", "failed"].includes(note.job.status) && <Button disabled={busy} onClick={() => void run(async () => {
-          await api("/sources/" + id + "/status?action=retry", "POST", undefined, me.id);
-          setValue(await api<Note>("/sources/" + id, "GET", undefined, me.id));
-        })}>Retry indexing</Button>}
-      </Panel>
-      {note.decision === "pending" ? (
-        <Panel title="Approve a recall question">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const fields = Object.fromEntries(new FormData(e.currentTarget));
-              void run(() => decide("approved", fields));
-            }}
-          >
-            <label htmlFor="prompt">Question</label>
-            <input id="prompt" name="prompt" required maxLength={2000} />
-            <label htmlFor="reference">Reference answer</label>
-            <small>Quote the supporting text from your passage.</small>
-            <textarea
-              id="reference"
-              name="reference"
-              rows={4}
-              required
-              defaultValue={note.passage}
-              maxLength={32000}
-            />
-            {error}
-            <div className="links">
-              <Button disabled={busy}>Approve for practice</Button>
-              <Button
-                type="button"
-                variant="secondary"
-                disabled={busy}
-                onClick={() => void run(() => decide("rejected"))}
-              >
-                Reject
-              </Button>
-            </div>
-          </form>
-        </Panel>
-      ) : (
-        <Panel
-          title={
-            note.decision === "approved"
-              ? "Approved for practice"
-              : "Question rejected"
-          }
-        >
-          {note.prompt && (
-            <>
-              <h3>{note.prompt}</h3>
-              <blockquote>{note.reference}</blockquote>
-            </>
-          )}
-          {note.due_at && (
-            <p>
-              Due {date(note.due_at, me)} ({me.timezone})
-            </p>
-          )}
-          <Action href={note.prompt ? "/revision" : "/knowledge"}>
-            {note.prompt ? "Open revision plan" : "Return to library"}
-          </Action>
-        </Panel>
-      )}
-    </>
-  );
+    if (!processing) return;
+    let current = true;
+    let timer = 0;
+    const update = async () => {
+      try {
+        const latest = await api<Note & { digest: Digest }>(path, "GET", undefined, me.id);
+        if (!current) return;
+        setValue(latest);
+        if (latest.job?.status !== "queued" && latest.job?.status !== "running") return;
+      } catch {
+        if (!current) return;
+      }
+      timer = window.setTimeout(update, 2000);
+    };
+    timer = window.setTimeout(update, 1500);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [me.id, path, processing, setValue]);
+  if (!source) return <Waiting {...state} />;
+  const hasDigest = Boolean(source.digest.brief);
+  const failed = source.job?.status === "failed" || source.job?.status === "cancelled";
+  const original = source.final_url ?? (source.kind === "url" ? source.location : null);
+  return <article className="reading-article source-digest">
+    <Link className="reading-back" href="/knowledge"><ArrowLeft size={16} aria-hidden /> Library</Link>
+    <header className="reading-heading">
+      <p className="source-meta">{sourceKinds[source.kind]}{original && <> <span aria-hidden>·</span> <a href={original} target="_blank" rel="noreferrer">
+        {new URL(original).hostname} <ArrowUpRight size={14} aria-hidden />
+      </a></>}{source.kind === "pdf" && <> <span aria-hidden>·</span> <a href={"/api" + path + "/file"} download>Download original</a></>}</p>
+      <h1>{source.title}</h1>
+    </header>
+    {hasDigest && <div className="reading-actions digest-actions">
+      <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> Read revision notes</Action>
+      <Action variant="secondary" href={"/graph?source=" + id}><Network size={17} aria-hidden /> Explore connections</Action>
+      {source.digest.review.due_at && <Link className="scheduled-source" href={calendarHref(source.digest.review.due_at, me)}>
+        Review scheduled for {date(source.digest.review.due_at, me)}
+      </Link>}
+    </div>}
+    {processing && <p className="reading-status" role="status">
+      {hasDigest ? "Indexing for related sources…" : "Reading your source and preparing the digest…"}
+    </p>}
+    {failed && <div className="reading-card">
+      <p role="status">{source.job?.message ?? "Source processing stopped."}</p>
+      <div className="reading-actions">
+        <Button disabled={busy} onClick={() => void run(async () => {
+          const job = await api<ImportStatus>(path + "/status?action=retry", "POST", undefined, me.id);
+          setValue({ ...source, job });
+        })}>Retry import</Button>
+        <Action href="/knowledge/new" variant="secondary">Add another source</Action>
+      </div>
+      {error}
+    </div>}
+    <ReadingBrief digest={source.digest} me={me} />
+    {source.kind !== "url" && (!!source.chunks?.length || !!source.passage) &&
+      <details className="reading-original" id="original-text">
+        <summary>Original text</summary>
+        <div className="original-copy">{source.chunks?.length ? source.chunks.map((chunk) =>
+          <p id={"passage-" + chunk.ordinal} key={chunk.ordinal}>{chunk.passage}</p>) : <p>{source.passage}</p>}</div>
+      </details>}
+  </article>;
 }
 
 export function Library({ me }: { me: Me }) {
   const [page, setPage] = useState(0);
   const [searching, setSearching] = useState(false);
-  const { value: notes, ...state } = useResource<
-    (Pick<Note, "id" | "title" | "decision" | "kind"> & { import_status: ImportStatus["status"] | null })[]
-  >("/sources?offset=" + page * 50, me.id);
-  return (
-    <>
-      <Title category="Private sources" title="Your library" />
-      <LibrarySearch me={me} onQuery={setSearching} />
-      {!searching && <Panel
-        title="Saved sources"
-        action={<Link href="/knowledge/new">Add a source</Link>}
-      >
-        {!notes ? (
-          <Waiting {...state} />
-        ) : (
-          <>
-            {!notes.length && (
-              <p>
-                {page
-                  ? "End of your library."
-                  : "Save your first passage to build a recall question."}
-              </p>
-            )}
-            {notes.map((n) => (
-              <Link className="row" key={n.id} href={"/sources/" + n.id}>
-                <span className="tile">
-                  <BookOpen size={18} />
-                </span>
-                <span className="grow">
-                  <strong>{n.title}</strong>
-                  <small>
-                    {n.kind !== "note" && n.import_status
-                      ? n.import_status === "ready" ? "Ready to review" : n.import_status
-                      : n.decision === "pending" ? "Awaiting your approval" : n.decision}
-                  </small>
-                </span>
-              </Link>
-            ))}
-            <div className="links">
-              {page > 0 && (
-                <Button variant="secondary" onClick={() => setPage(page - 1)}>
-                  Previous notes
-                </Button>
-              )}
-              {notes.length === 50 && (
-                <Button variant="secondary" onClick={() => setPage(page + 1)}>
-                  More notes
-                </Button>
-              )}
-            </div>
-          </>
-        )}
-      </Panel>}
-    </>
-  );
+  const { value: notes, ...state } = useResource<SavedSource[]>("/sources?offset=" + page * 50, me.id);
+  return <>
+    <PageHeading title="Library" />
+    <LibrarySearch me={me} onQuery={setSearching} />
+    {!searching && (!notes ? <Waiting {...state} /> : !notes.length && !page ? <section className="reading-empty">
+      <span className="reading-icon"><BookOpen size={26} aria-hidden /></span>
+      <h2>Your library is empty</h2>
+      <p>Start with an article, text, or PDF.</p>
+      <Action href="/knowledge/new">Add source</Action>
+    </section> : <section className="reading-card library-list" aria-label="Saved sources">
+      {notes.map((note) => <Link className="library-row" key={note.id} href={"/sources/" + note.id}>
+        <span className="reading-icon"><FileText size={20} aria-hidden /></span>
+        <span><strong>{note.title}</strong><small>{sourceKinds[note.kind]}
+          {note.import_status && note.import_status !== "ready" && (" · " + ({
+            queued: "Processing", running: "Processing", failed: "Import failed", cancelled: "Import cancelled",
+          })[note.import_status])}
+        </small></span>
+        <ChevronRight size={18} aria-hidden />
+      </Link>)}
+      {!notes.length && <p>End of your library.</p>}
+      {(page > 0 || notes.length === 50) && <div className="reading-actions">
+        {page > 0 && <Button variant="secondary" onClick={() => setPage(page - 1)}>Previous sources</Button>}
+        {notes.length === 50 && <Button variant="secondary" onClick={() => setPage(page + 1)}>More sources</Button>}
+      </div>}
+    </section>)}
+  </>;
 }

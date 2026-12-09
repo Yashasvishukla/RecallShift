@@ -8,16 +8,17 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from .candidates import add_candidate
+from .calendar import ensure_slot
 from .contexts import schedule_source
-from .extraction import grok_model, propose, run_extraction
+from .extraction import grok_model, propose, reserve_generation, run_extraction
 from .embeddings import VERSION, EmbeddingUnavailable, embed
-from .parsing import ImportFailure, chunks, fetch_page, pdf_pages, store_chunks
+from .parsing import ImportFailure, chunks, fetch_page, page_title, pdf_pages, store_chunks
+from .reading import save_digest
 
 MAX_ATTEMPTS = 3
 LEASE_SECONDS = 180
 INDEX_BATCH_SIZE = 2
 INDEX_BATCH_TIMEOUT = 75
-DAILY_GENERATIONS = 20
 logger = logging.getLogger(__name__)
 
 
@@ -62,25 +63,33 @@ def still_leased(db, key, token):
 
 
 def parse_source(data):
-    final_url = original = None
+    final_url = original = title = None
     if data["kind"] == "url":
         text, final_url, original = fetch_page(data["location"])
+        if data["derive_title"]:
+            title = page_title(original)
         pages = [text]
     elif data["kind"] == "pdf":
         pages = pdf_pages(data["blob"])
     else:
         pages = [data["passage"]]
-    return list(chunks(pages)), final_url, original
+    return list(chunks(pages)), final_url, original, title
 
 
 def save_parsed(db, key, parsed):
-    passages, final_url, original = parsed
+    passages, final_url, original, title = parsed
     store_chunks(db, key, passages)
-    if db.execute("SELECT schedule_contexts FROM source_imports WHERE owner=%s AND source_id=%s", key).fetchone()["schedule_contexts"]:
+    source = db.execute("""SELECT s.title,i.schedule_contexts FROM source_imports i JOIN sources s
+        ON (s.owner,s.id)=(i.owner,i.source_id) WHERE i.owner=%s AND i.source_id=%s""", key).fetchone()
+    save_digest(db, key, [{"ordinal": i, "passage": row[3]} for i, row in enumerate(passages)], title or source["title"])
+    ensure_slot(db, *key)
+    if source["schedule_contexts"]:
         schedule_source(db, key)
     if final_url:
         db.execute("""UPDATE source_imports SET final_url=%s,blob=%s WHERE owner=%s AND source_id=%s""",
                    (final_url, original, *key))
+    if title:
+        db.execute("UPDATE sources SET title=%s WHERE owner=%s AND id=%s", (title, *key))
 
 
 def build_embeddings(passages):
@@ -105,7 +114,7 @@ def save_embeddings(db, key, rows):
 
 def generation_state(db, key):
     return db.execute("""SELECT i.generate,i.generation,
-        l.ai_processing AND l.ai_consent_version=i.consent_version AS allowed
+        l.ai_processing AND l.brief_provider='xai' AND l.ai_consent_version=i.consent_version AS allowed
         FROM source_imports i JOIN learners l ON l.id=i.owner
         WHERE i.owner=%s AND i.source_id=%s FOR SHARE OF l""", key).fetchone()
 
@@ -119,7 +128,7 @@ def extract(db, key, token, passages):
     if not state["generate"]:
         return None, None
     if not state["allowed"]:
-        return None, "AI permission changed. You can write your own practice question."
+        return None, "Grok access changed. The source is still available."
 
     def load_or_generate(inputs):
         with db.transaction():
@@ -133,12 +142,9 @@ def extract(db, key, token, passages):
                 return state["generation"]
             model, secret = grok_model()
             if not model or not secret:
-                raise ImportFailure("Grok is unavailable on this server. You can write your own practice question.")
-            usage = db.execute("""INSERT INTO generation_usage(owner,day,calls) VALUES (%s,CURRENT_DATE,1)
-                ON CONFLICT (owner,day) DO UPDATE SET calls=generation_usage.calls+1
-                WHERE generation_usage.calls<%s RETURNING calls""", (key[0], DAILY_GENERATIONS)).fetchone()
-            if usage is None:
-                raise ImportFailure("Today's AI allowance is used. Retry tomorrow or write your own question.")
+                raise ImportFailure("Grok is unavailable on this server. The source is still available.")
+            if reserve_generation(db, key[0]) is None:
+                raise ImportFailure("Today's Grok allowance is used. You can retry tomorrow.")
         payload = propose(inputs, model, secret)
         payload["ordinals"] = [row["ordinal"] for row in inputs]
         with db.transaction():
@@ -151,7 +157,7 @@ def extract(db, key, token, passages):
 
     result = run_extraction(passages, load_or_generate)
     if not result["verified"]:
-        return result, "No supported suggestions were found. You can write your own practice question."
+        return result, "Grok found no supported practice questions."
     return result, None
 
 
@@ -164,7 +170,7 @@ def save_extracted(db, key, result):
                 add_candidate(db, key, proposal, passages[proposal.ordinal], origin="grok",
                               model=result["raw"]["model"], pipeline=result["raw"]["pipeline"])
         else:
-            message = "AI permission changed. You can write your own practice question."
+            message = "Grok access changed. The source is still available."
     db.execute("UPDATE source_imports SET generation=NULL WHERE owner=%s AND source_id=%s", key)
     return message
 
@@ -184,7 +190,7 @@ def process_one(db):
             if not still_leased(db, key, job["token"]):
                 return True
             if stage == "parse":
-                data = db.execute("""SELECT s.kind,s.passage,i.location,i.blob FROM sources s
+                data = db.execute("""SELECT s.kind,s.passage,i.location,i.blob,i.derive_title FROM sources s
                     JOIN source_imports i ON (s.owner,s.id)=(i.owner,i.source_id)
                     WHERE (s.owner,s.id)=(%s,%s)""", key).fetchone()
             elif stage == "embed":

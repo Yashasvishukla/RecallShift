@@ -13,6 +13,7 @@ import {
   Waiting,
 } from "./client";
 import { EvidencePassages } from "./connections";
+import { ReferenceAnswer, RevisionExamples } from "./revision";
 
 type Rating = "Again" | "Hard" | "Good" | "Easy";
 type Change = "save" | "pause" | "resume" | "reveal" | "miss";
@@ -161,7 +162,7 @@ function Question({
       </div>
       <progress aria-label="Session progress" value={s.cursor} max={s.total} />
       <section className="studio" aria-busy={busy}>
-        <p className="eyebrow">Unaided practice</p>
+        <p className="eyebrow">{s.revealed ? "Review your recall" : "Unaided practice"}</p>
         <h1 ref={heading} tabIndex={-1}>
           {q.prompt}
         </h1>
@@ -177,23 +178,21 @@ function Question({
           <>
             <h2>Your answer</h2>
             <p className="answer">{s.missed ? "Couldn’t recall" : s.answer}</p>
-            <fieldset disabled={busy || !!pending || s.missed}>
-              <legend>Which points did your answer include?</legend>
-              {q.points.map((point, index) => <label className="check" key={index}>
-                <input type="checkbox" checked={checked.includes(index)} onChange={(event) =>
-                  setChecked(event.target.checked ? [...checked, index] : checked.filter((i) => i !== index))} />
-                <span>{point.context && <strong>{point.context} · </strong>}{point.text}</span>
-              </label>)}
-            </fieldset>
+            <ReferenceAnswer points={q.points} checked={checked} setChecked={setChecked}
+              disabled={busy || !!pending} missed={s.missed} />
             {q.evidence.length ? <EvidencePassages evidence={q.evidence} newTab /> : <details>
               <summary>Source · {q.title}{q.page && " · Page " + q.page}</summary>
               <p className="answer">{q.passage}</p>
-              {q.source_id && q.ordinal !== null && (
-                <a href={"/sources/" + q.source_id + "#passage-" + q.ordinal} target="_blank" rel="noreferrer">
-                  Open source passage in a new tab
+              {q.source_id && (
+                <a href={"/sources/" + q.source_id + (q.ordinal === null ? "" : "#passage-" + q.ordinal)}
+                  target="_blank" rel="noreferrer">
+                  Open source in a new tab
                 </a>
               )}
             </details>}
+            {q.can_load_examples && me.ai_processing && (
+              <RevisionExamples session={s} owner={me.id} disabled={busy || !!pending} />
+            )}
             <fieldset disabled={busy}>
               <legend>{q.mode === "recall" ? "Self-rate your recall" : "Self-rate your answer"}</legend>
               <p>Choose Again if you missed a point. For a complete answer, choose Hard for effortful recall,

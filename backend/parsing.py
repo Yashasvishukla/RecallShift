@@ -1,9 +1,11 @@
 import http.client
 import ipaddress
 import json
+import re
 import socket
 import subprocess
 import sys
+from bisect import bisect_right
 from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
@@ -11,6 +13,12 @@ MAX_TEXT = 120_000
 MAX_PAGES = 60
 WEB_BYTES = 2 * 1024 * 1024
 CHUNK_SIZE = 1800
+CHUNK_BOUNDARIES = (
+    re.compile(r"\r?\n(?:[ \t]*\r?\n)+"),
+    re.compile(r"[.!?](?=\s)"),
+    re.compile(r"\n"),
+    re.compile(r"[ \t]+"),
+)
 
 
 class ImportFailure(Exception):
@@ -66,6 +74,34 @@ def public_socket(host, port, timeout):
     raise OSError("Public site connection failed") from last_error
 
 
+def page_title(raw):
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(raw, "html.parser")
+    metadata = soup.find("meta", property="og:title")
+    heading = (soup.find("article") or soup.find("main") or soup).find("h1")
+    choices = (metadata.get("content") if metadata else None,
+               heading.get_text(" ", strip=True) if heading else None,
+               soup.title.get_text(" ", strip=True) if soup.title else None)
+    for choice in choices:
+        if choice:
+            title = " ".join(choice.replace("\x00", "").split())[:180]
+            if title:
+                return title
+    return None
+
+
+def web_block(tag):
+    if tag.name == "pre":
+        return tag.get_text()
+    body = " ".join(tag.get_text().split())
+    if tag.name == "dd":
+        term = tag.find_previous_sibling("dt")
+        if term:
+            return " ".join(term.get_text().split()) + " — " + body
+    return body
+
+
 def fetch_page(url):
     from bs4 import BeautifulSoup
 
@@ -106,9 +142,19 @@ def fetch_page(url):
                 text = data.decode("utf-8", errors="replace")
             if media != "text/plain":
                 soup = BeautifulSoup(text, "html.parser")
-                for tag in soup.find_all(["script", "style", "noscript", "nav", "footer", "header", "aside"]):
+                for tag in soup.find_all(["script", "style", "noscript", "nav", "footer", "aside", "form", "template"]):
                     tag.decompose()
-                text = (soup.find("article") or soup.find("main") or soup.body or soup).get_text("\n", strip=True)
+                root = (soup.find(attrs={"itemprop": "articleBody"}) or soup.find("article") or soup.find("main")
+                        or soup.find(attrs={"role": "main"}) or soup.body or soup)
+                for tag in reversed(root.select("[hidden], [role=navigation], .breadcrumbs, .baseline-indicator")):
+                    tag.decompose()
+                if root is soup.body or root is soup:
+                    for tag in root.find_all("header", recursive=False):
+                        tag.decompose()
+                blocks = root.find_all(["p", "h2", "h3", "h4", "li", "blockquote", "pre", "dd", "tr"])
+                block_names = {tag.name for tag in blocks}
+                text = "\n\n".join(web_block(tag) for tag in blocks if not tag.find_parent(list(block_names))).strip()
+                text = text or root.get_text("\n", strip=True)
             return text, url, bytes(data)
         except (OSError, http.client.HTTPException, UnicodeError):
             raise ImportFailure("The site could not be reached. Try again or paste the text.", retry=True) from None
@@ -133,17 +179,17 @@ def chunks(pages):
     if sum(map(len, pages)) > MAX_TEXT:
         raise ImportFailure("This source contains too much text. Import a smaller section.")
     for page_number, page in enumerate(pages, 1):
+        boundaries = [[match.end() for match in pattern.finditer(page)] for pattern in CHUNK_BOUNDARIES]
         start = 0
         while start < len(page):
             end = min(start + CHUNK_SIZE, len(page))
             if end < len(page):
                 lower = start + CHUNK_SIZE // 2
-                boundary = max(page.rfind("\n", lower, end), page.rfind(". ", lower, end),
-                               page.rfind("? ", lower, end), page.rfind("! ", lower, end))
-                if boundary == -1:
-                    boundary = page.rfind(" ", lower, end)
-                if boundary != -1:
-                    end = boundary + 1
+                for locations in boundaries:
+                    index = bisect_right(locations, end) - 1
+                    if index >= 0 and locations[index] >= lower:
+                        end = locations[index]
+                        break
             section = page[start:end]
             if section.strip():
                 yield (page_number, start, end, section)

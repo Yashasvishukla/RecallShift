@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import Link from "next/link";
-import { Panel } from "../common";
+import { Search } from "lucide-react";
 import { Button } from "../ui/button";
 import { Me, SourceKind, useResource, Waiting } from "./client";
 
@@ -23,7 +23,7 @@ type Query = { q: string; kind: string };
 export function LibrarySearch({ me, onQuery }: { me: Me; onQuery: (active: boolean) => void }) {
   const [query, setQuery] = useState<Query | null>(null);
   return (
-    <Panel title="Search your sources">
+    <section className="library-search" aria-label="Search your sources">
       <form onSubmit={(event) => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
@@ -31,9 +31,9 @@ export function LibrarySearch({ me, onQuery }: { me: Me; onQuery: (active: boole
         setQuery(q ? { q, kind: String(data.get("kind")) } : null);
         onQuery(Boolean(q));
       }}>
-        <label htmlFor="library-query">Search terms or question</label>
-        <input id="library-query" name="q" type="search" maxLength={300} />
-        <label htmlFor="library-kind">Source type</label>
+        <label className="sr-only" htmlFor="library-query">Search library</label>
+        <input id="library-query" name="q" type="search" placeholder="Search your sources" maxLength={300} />
+        <label className="sr-only" htmlFor="library-kind">Source type</label>
         <select id="library-kind" name="kind">
           <option value="">All sources</option>
           <option value="note">Notes</option>
@@ -41,10 +41,10 @@ export function LibrarySearch({ me, onQuery }: { me: Me; onQuery: (active: boole
           <option value="url">Web pages</option>
           <option value="pdf">PDFs</option>
         </select>
-        <Button>Search library</Button>
+        <Button variant="secondary"><Search size={17} aria-hidden /> Search</Button>
       </form>
       {query && <SearchMatches key={JSON.stringify(query)} me={me} query={query} />}
-    </Panel>
+    </section>
   );
 }
 
@@ -56,11 +56,10 @@ function SearchMatches({ me, query }: { me: Me; query: Query }) {
   if (!value) return <Waiting {...state} />;
   return (
     <>
-      <p role="status">{value.mode === "hybrid" ? "Keyword and semantic search" : "Keyword search"}</p>
       {!value.items.length && <p>No sources matched your search.</p>}
       {value.items.map((item) => (
         <Link key={item.id} className="row"
-          href={"/sources/" + item.id + (item.ordinal === null ? "" : "#passage-" + item.ordinal)}>
+          href={"/sources/" + item.id}>
           <span className="grow">
             <strong>{item.title}</strong>
             {item.kind === "pdf" && item.page && <small>Page {item.page}</small>}

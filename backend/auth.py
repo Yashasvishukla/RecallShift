@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import secrets
+from datetime import time
 from typing import Annotated
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -10,6 +11,8 @@ import psycopg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field, StringConstraints
+
+from .provider_settings import Provider, formatter_settings
 
 router = APIRouter()
 COOKIE = "recallshift_session"
@@ -122,11 +125,15 @@ class Preferences(BaseModel):
     budget: int = Field(ge=1, le=60)
     timezone: str = Field(min_length=1, max_length=100)
     ai_processing: bool | None = None
+    brief_provider: Provider | None = None
+    review_time: time | None = None
 
 
 @router.get("/me")
 def me(user: User, db: DB):
-    return db.execute("SELECT id,username,budget,timezone,ai_processing FROM learners WHERE id=%s", (user,)).fetchone()
+    row = db.execute("""SELECT id,username,budget,timezone,ai_processing,review_time,brief_provider
+        FROM learners WHERE id=%s""", (user,)).fetchone()
+    return {**row, "formatter_provider": formatter_settings().provider}
 
 
 @router.put("/me")
@@ -135,9 +142,15 @@ def preferences(data: Preferences, user: User, db: DB):
         ZoneInfo(data.timezone)
     except (ValueError, ZoneInfoNotFoundError):
         raise HTTPException(422, "Choose a valid IANA time zone.")
+    if data.review_time and (data.review_time.tzinfo or data.review_time.second or data.review_time.microsecond):
+        raise HTTPException(422, "Choose a local review time to the minute.")
+    old = db.execute("SELECT ai_processing,brief_provider FROM learners WHERE id=%s FOR NO KEY UPDATE",
+                     (user,)).fetchone()
+    enabled = old["ai_processing"] if data.ai_processing is None else data.ai_processing
+    provider = (data.brief_provider or old["brief_provider"] or "xai") if enabled else None
     db.execute("""UPDATE learners SET budget=%s,timezone=%s,
-        ai_processing=coalesce(%s,ai_processing),
-        ai_consent_version=ai_consent_version+CASE WHEN %s::boolean IS NOT NULL AND %s<>ai_processing THEN 1 ELSE 0 END
-        WHERE id=%s""", (data.budget, data.timezone, data.ai_processing, data.ai_processing,
-                         data.ai_processing, user))
+        review_time=coalesce(%s,review_time),
+        ai_processing=%s,brief_provider=%s,
+        ai_consent_version=ai_consent_version+CASE WHEN ai_processing<>%s OR brief_provider IS DISTINCT FROM %s THEN 1 ELSE 0 END
+        WHERE id=%s""", (data.budget, data.timezone, data.review_time, enabled, provider, enabled, provider, user))
     return me(user, db)
