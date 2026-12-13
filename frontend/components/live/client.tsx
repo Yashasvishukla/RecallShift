@@ -2,14 +2,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "../ui/button";
 
+type Provider = "openrouter" | "groq" | "xai";
 export type Me = {
   id: string;
   username: string;
   budget: number;
   timezone: string;
   ai_processing: boolean;
-  brief_provider: "groq" | "xai" | null;
-  formatter_provider: "groq" | "xai";
+  brief_provider: Provider | null;
+  formatter_provider: Provider;
+  formatter_name: string;
+  formatter_model: string;
   review_time: string;
 };
 export type ImportStatus = {
@@ -33,7 +36,7 @@ export type Candidate = {
   id: string;
   ordinal: number;
   source_version: number;
-  origin: "manual" | "grok";
+  origin: "manual" | "grok" | "groq" | "openrouter";
   model: string | null;
   prompt: string;
   reference: string;

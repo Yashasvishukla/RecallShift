@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import httpx
 
-from backend import extraction, import_worker, revision
+from backend import llm, import_worker, revision
 from backend.embeddings import DIMENSIONS, VERSION
 from backend.tests.test_daily_practice import attempt, change, learner, session
 from backend.tests.test_source_grounding import database
@@ -62,7 +62,7 @@ def test_examples_are_revealed_on_request_and_bound_to_source_excerpts(monkeypat
         ]})
 
     real_client = httpx.Client
-    monkeypatch.setattr(extraction, "httpx", type("TestTransport", (), {
+    monkeypatch.setattr(llm, "httpx", type("TestTransport", (), {
         "Client": staticmethod(lambda **kwargs: real_client(transport=httpx.MockTransport(provider), **kwargs)),
         "HTTPError": httpx.HTTPError, "HTTPStatusError": httpx.HTTPStatusError,
     }))

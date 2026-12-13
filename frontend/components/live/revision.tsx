@@ -85,7 +85,7 @@ type Example = {
   quote: string;
 };
 
-export function RevisionExamples({ session, owner, disabled }: { session: Session; owner: string; disabled: boolean }) {
+export function RevisionExamples({ session, owner, provider, disabled }: { session: Session; owner: string; provider: string; disabled: boolean }) {
   const [entries, setEntries] = useState<Example[] | null>(null);
   const { busy, run, error } = useAction();
   return (
@@ -93,7 +93,7 @@ export function RevisionExamples({ session, owner, disabled }: { session: Sessio
       <summary>More from your notes</summary>
       {entries === null ? (
         <>
-          <p>Send this question, its reference answer, and selected excerpts from your library to Grok.</p>
+          <p>Send this question, its reference answer, and selected excerpts from your library to {provider}.</p>
           <Button variant="secondary" disabled={busy || disabled} onClick={() => void run(async () => {
             const result = await api<{ entries: Example[] }>(
               "/sessions/" + session.id + "/revision-examples", "POST",
@@ -101,7 +101,7 @@ export function RevisionExamples({ session, owner, disabled }: { session: Sessio
             );
             setEntries(result.entries);
           })}>
-            {busy ? "Finding examples…" : "Find with Grok"}
+            {busy ? "Finding examples…" : "Find with " + provider}
           </Button>
           {error}
         </>

@@ -2,112 +2,91 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, ChevronRight, Network, Rows3 } from "lucide-react";
 import { Action } from "../common";
 import { Button } from "../ui/button";
-import { Me, useResource, Waiting } from "./client";
+import { api, Me, useResource, Waiting } from "./client";
 import { PageHeading, SourceLabel, sourceKinds } from "./reading";
 
 type Evidence = {
+  ordinal: number;
   quote: string;
-  before: string;
-  match: string;
-  after: string;
-  leading_cut: boolean;
-  trailing_cut: boolean;
-  aspect: string | null;
   context: string;
+  detail: string;
+  page: number;
+  start_offset: number;
+  quote_start: number;
+  quote_end: number;
 };
+type Point = { facet: string; differs: boolean; evidence: { focus: Evidence; related: Evidence } };
+type Decision = { topic: string; points: Point[] };
 type Connection = {
   source: SourceLabel;
   topic: string;
-  evidence: { focus: Evidence; related: Evidence };
+  comparisons: Decision[];
 };
 type Graph = {
+
   source: SourceLabel & { passages: number };
   indexing: boolean;
   connections: Connection[];
 };
 type View = "compare" | "map";
-const desktop = [[19, 19], [81, 19], [19, 50], [81, 50], [19, 81], [81, 81]];
-const mobile = [[25, 35], [75, 35], [25, 59], [75, 59], [25, 83], [75, 83]];
-const desktopCenter = [50, 50];
-const mobileCenter = [50, 11];
-
-function position([x, y]: number[], [smallX, smallY]: number[]) {
-  return { "--node-x": x + "%", "--node-y": y + "%", "--node-small-x": smallX + "%", "--node-small-y": smallY + "%" } as CSSProperties;
-}
-
-function Edges({ positions, origin, edges, active, layout }: {
-  positions: number[][]; origin: number[]; edges: Connection[]; active: string; layout: "wide" | "narrow";
-}) {
-  return <svg className={"graph-edges graph-edges-" + layout} viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-    {edges.map((edge, index) => <line key={edge.source.id} x1={origin[0]} y1={origin[1]}
-      x2={positions[index][0]} y2={positions[index][1]} className={edge.source.id === active ? "selected" : undefined}
-      vectorEffect="non-scaling-stroke" />)}
-  </svg>;
+function readingTitle(source: SourceLabel) {
+  return source.kind === "url" ? source.title.split(" | ")[0].trim() || source.title : source.title;
 }
 
 function ConnectionMap({ data, selected, select }: { data: Graph; selected: string; select: (value: string) => void }) {
-  const count = data.connections.length;
-  const compact = count <= 2;
-  const wideRoot = count === 1 ? [25, 45] : compact ? [50, 45] : desktopCenter;
-  const wideNodes = count === 1 ? [[75, 45]] : compact ? [[17, 45], [83, 45]] : desktop;
-  const narrowRoot = count === 1 ? [25, 45] : compact ? [50, 25] : mobileCenter;
-  const narrowNodes = count === 1 ? [[75, 45]] : compact ? [[25, 65], [75, 65]] : mobile;
-  return <figure className={`graph-map${compact ? " graph-compact" : ""}${count === 1 ? " graph-pair" : ""}`}
-      aria-label={"Connections for " + data.source.title}>
-    <Edges positions={wideNodes} origin={wideRoot} edges={data.connections} active={selected} layout="wide" />
-    <Edges positions={narrowNodes} origin={narrowRoot} edges={data.connections} active={selected} layout="narrow" />
-    <Link href={"/sources/" + data.source.id} className="graph-node graph-root" style={position(wideRoot, narrowRoot)}>
-      <span>Focus source</span><strong title={data.source.title}>{data.source.title}</strong>
+  return <figure className="graph-map" aria-label={"Connections for " + data.source.title}>
+    <Link href={"/sources/" + data.source.id} className="graph-node graph-root">
+      <span>Starting reading</span><strong>{readingTitle(data.source)}</strong>
     </Link>
-    {data.connections.map((edge, index) => <button type="button" className="graph-node" key={edge.source.id}
-      style={position(wideNodes[index], narrowNodes[index])} aria-pressed={selected === edge.source.id}
-      aria-label={edge.source.title + " · " + edge.topic} onClick={() => select(edge.source.id)}>
-      <span>{edge.topic}</span><strong title={edge.source.title}>{edge.source.title}</strong>
-    </button>)}
-    <figcaption className="graph-legend">Edges show shared topics.</figcaption>
+    <ul>{data.connections.map((edge) => <li key={edge.source.id}>
+      <button type="button" className="graph-node" aria-pressed={selected === edge.source.id}
+        onClick={() => select(edge.source.id)}>
+        <span>{edge.topic} · {edge.comparisons[0].points[0].facet}</span><strong>{readingTitle(edge.source)}</strong>
+      </button>
+    </li>)}</ul>
   </figure>;
 }
 
+function Passage({ excerpt, pdf }: { excerpt: Evidence; pdf: boolean }) {
+  // PostgreSQL offsets count Unicode code points, including supplementary characters.
+  const characters = Array.from(excerpt.context);
+  return <details className="graph-source-context">
+    <summary>Passage {excerpt.ordinal + 1}{pdf && " · Page " + excerpt.page}</summary>
+    <blockquote>{characters.slice(0, excerpt.quote_start - excerpt.start_offset).join("")}
+      <mark>{excerpt.quote}</mark>{characters.slice(excerpt.quote_end - excerpt.start_offset).join("")}</blockquote>
+  </details>;
+}
+
 function Comparison({ focus, edge }: { focus: SourceLabel; edge: Connection }) {
-  const quoteIsShared = edge.evidence.focus.quote === edge.evidence.related.quote &&
-    !edge.evidence.focus.leading_cut && !edge.evidence.focus.trailing_cut &&
-    !edge.evidence.related.leading_cut && !edge.evidence.related.trailing_cut;
+  const [topic, setTopic] = useState(edge.topic);
+  const decisions = edge.comparisons;
+  const decision = decisions.find((item) => item.topic === topic) ?? decisions[0];
   return <section className="reading-card graph-evidence" aria-label="Source comparison">
-    <div className="graph-evidence-title">
-      <div>
-        <p className="graph-label">Shared topic</p>
-        <h2 aria-live="polite">{edge.topic}</h2>
-      </div>
-      <Action href={"/graph?source=" + edge.source.id} variant="secondary">Focus this source <ArrowUpRight size={15} aria-hidden /></Action>
-    </div>
-    {quoteIsShared && <p className="graph-shared-wording">Both sources use the same wording in these excerpts.</p>}
-    <div className="graph-evidence-grid">
-      {([[focus, edge.evidence.focus, "Focus source"],
-        [edge.source, edge.evidence.related, "Related source"]] as const).map(([source, excerpt, role]) =>
-        <article key={source.id} className="graph-evidence-source">
-          <div className="graph-source-heading">
-            <span>{role}</span>
-            <h3>{source.title}</h3>
-          </div>
-          {excerpt.aspect && <p className="graph-aspect">{excerpt.aspect}</p>}
-          <blockquote>
-            {excerpt.leading_cut && "…"}{excerpt.before}<mark>{excerpt.match}</mark>{excerpt.after}{excerpt.trailing_cut && "…"}
-          </blockquote>
-          <div className="graph-source-actions">
-            <Link className="evidence-link" href={"/sources/" + source.id}>
-              Read digest <ArrowUpRight size={14} aria-hidden />
+    <h2 aria-live="polite">{decision.topic}</h2>
+    <p className="graph-shared-wording">Compare the choices in these two readings. Check the workload and conditions before applying either choice.</p>
+    {decisions.length > 1 && <div className="graph-decisions" role="group" aria-label="Comparison topics">
+      {decisions.map((item) => <button type="button" key={item.topic} aria-pressed={decision.topic === item.topic}
+        onClick={() => setTopic(item.topic)}>{item.topic}</button>)}
+    </div>}
+    <ul className="graph-points">{decision.points.map((point) => <li key={point.facet}>
+      <h3>{point.facet}</h3>
+      <p className="graph-aspect">{point.differs ? "Different choices" : "Same choice"}{point.facet === "TTL" && " · Time to live"}</p>
+      <div className="graph-evidence-grid">
+        {([[focus, point.evidence.focus], [edge.source, point.evidence.related]] as const).map(([source, excerpt]) =>
+          <article key={source.id} className="graph-evidence-source">
+            <Link className="evidence-link" href={"/sources/" + source.id + "#passage-" + excerpt.ordinal} title={source.title} aria-label={source.title}>
+              {readingTitle(source)} <ArrowUpRight size={14} aria-hidden />
             </Link>
-            {excerpt.context?.trim() !== excerpt.quote && <details className="graph-source-context">
-              <summary>Source context</summary>
-              <blockquote>{excerpt.context}</blockquote>
-            </details>}
-          </div>
-        </article>)}
-    </div>
+            <p className="graph-decision-point source-quote">{excerpt.quote}</p>
+            <Passage excerpt={excerpt} pdf={source.kind === "pdf"} />
+          </article>)}
+      </div>
+    </li>)}</ul>
+    <Link className="evidence-link" href={"/graph?source=" + edge.source.id}>Explore this connected reading <ArrowUpRight size={14} aria-hidden /></Link>
   </section>;
 }
 
@@ -125,10 +104,10 @@ function Connections({ data, view, setView, refresh }: {
   }
   if (!active) return <section className="reading-empty graph-empty">
     <span className="reading-icon"><Network size={27} aria-hidden /></span>
-    <h2>{data.source.passages === 0 ? "No readable text yet" : "No strong matches found"}</h2>
+    <h2>{data.source.passages === 0 ? "No readable text yet" : data.indexing ? "Checking saved passages" : "No supported comparison yet"}</h2>
     <p>{data.source.passages === 0 ? "Connections appear once the source has readable text." : data.indexing
-      ? "Semantic indexing is still in progress. Check again once it finishes."
-      : "Connections appear when the graph finds a shared topic supported by both sources."}</p>
+      ? "Your earlier readings are being checked for design choices."
+      : "A comparison appears when two readings describe different choices for the same design question."}</p>
     <div className="reading-actions">
       {data.indexing || data.source.passages === 0 ? <Button onClick={refresh}>Refresh graph</Button>
         : <Action href="/knowledge/new">Add source</Action>}
@@ -137,21 +116,21 @@ function Connections({ data, view, setView, refresh }: {
   </section>;
   return <>
     <div className="graph-controls">
-      <p>{data.connections.length} {data.connections.length === 1 ? "connection" : "connections"} shown</p>
+      <strong>{data.connections.length} {data.connections.length === 1 ? "connection" : "connections"}</strong>
       {data.indexing && <Button variant="quiet" onClick={refresh}>Refresh graph</Button>}
       <div className="graph-view-toggle" role="group" aria-label="Graph view">
         <button type="button" onClick={() => setView("compare")} aria-pressed={view === "compare"}><Rows3 size={16} aria-hidden /> Compare</button>
         <button type="button" onClick={() => setView("map")} aria-pressed={view === "map"}><Network size={16} aria-hidden /> Map</button>
       </div>
     </div>
-    <div className={"graph-result" + (view === "compare" ? " graph-compare-layout" : "")}>
+    <div className={"graph-result" + (view === "compare" && data.connections.length > 1 ? " graph-compare-layout" : "")}>
       {view === "map" ? <ConnectionMap data={data} selected={active.source.id} select={chooseConnection} />
-        : <section className="reading-card graph-related" aria-label="Related sources">
+        : data.connections.length > 1 && <section className="reading-card graph-related" aria-label="Related sources">
           <h2>Related sources</h2>
           <ul>{data.connections.map((edge) => <li key={edge.source.id}>
             <button type="button" aria-pressed={active.source.id === edge.source.id} onClick={() => chooseConnection(edge.source.id)}
               aria-label={edge.source.title + " · " + edge.topic}>
-              <span><strong>{edge.source.title}</strong><small>{edge.topic}</small></span>
+              <span><small>{edge.topic} · {edge.comparisons[0].points[0].facet}</small><strong>{readingTitle(edge.source)}</strong></span>
               <ChevronRight size={16} aria-hidden />
             </button>
           </li>)}</ul>
@@ -163,10 +142,71 @@ function Connections({ data, view, setView, refresh }: {
   </>;
 }
 
+type TopicExcerpt = { ordinal: number; before: string; match: string; after: string };
+type TopicResults = {
+  source: SourceLabel;
+  connections: { source: SourceLabel; topic: string; evidence: { focus: TopicExcerpt; related: TopicExcerpt } }[];
+};
+
+function SharedTopics({ me, id }: { me: Me; id: string }) {
+  const { value, ...state } = useResource<TopicResults>("/sources/" + id + "/graph/topics", me.id);
+  if (!value) return <Waiting {...state} />;
+  if (!value.connections.length) return <p role="status">No shared topic with supporting passages found.</p>;
+  return <div className="graph-topics">
+    <p>These readings discuss a common subject. The passages may describe different settings or disagree.</p>
+    {value.connections.map(({ source, topic, evidence }) => <section key={source.id}>
+      <h3>{topic}</h3>
+      <div className="graph-evidence-grid">
+        {([[value.source, evidence.focus], [source, evidence.related]] as const).map(([reading, quote]) =>
+          <article className="graph-evidence-source" key={reading.id}>
+            <Link className="evidence-link" href={"/sources/" + reading.id + "#passage-" + quote.ordinal}>
+              {reading.title} · Passage {quote.ordinal + 1} <ArrowUpRight size={14} aria-hidden />
+            </Link>
+            <blockquote className="source-quote">{quote.before}<mark>{quote.match}</mark>{quote.after}</blockquote>
+          </article>)}
+      </div>
+    </section>)}
+  </div>;
+}
+
 function FocusGraph({ me, id, view, setView }: { me: Me; id: string; view: View; setView: (value: View) => void }) {
-  const { value, ...state } = useResource<Graph>("/sources/" + id + "/graph", me.id);
-  if (!value || value.source.id !== id) return <Waiting {...state} />;
-  return <Connections data={value} view={view} setView={setView} refresh={state.retry} />;
+  const [value, setValue] = useState<Graph | null>(null);
+  const [topics, setTopics] = useState(false);
+  const [error, setError] = useState("");
+  const [request, setRequest] = useState(0);
+  const retry = () => setRequest((n) => n + 1);
+  useEffect(() => {
+    let active = true;
+    let timer: number;
+    setError("");
+    async function load() {
+      try {
+        const graph = await api<Graph>("/sources/" + id + "/graph", "GET", undefined, me.id);
+        if (!active) return;
+        setValue(graph);
+        if (graph.indexing) {
+          timer = window.setTimeout(load, 5000);
+        }
+      } catch (e) {
+        if (active) setError(e instanceof Error ? e.message : "Could not load the comparison.");
+      }
+    }
+    void load();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [id, me.id, request]);
+  if (error) return <Waiting error={error} retry={retry} />;
+  if (!value || value.source.id !== id) {
+    return <p role="status">Checking saved passages…</p>;
+  }
+  return <>
+    <Connections data={value} view={view} setView={setView} refresh={retry} />
+    {value.source.passages > 0 && <section className="reading-card graph-discovery">
+      <Button variant="secondary" aria-expanded={topics} onClick={() => setTopics(!topics)}>
+        {topics ? "Hide shared topics" : "Find shared topics"}
+      </Button>
+      {topics && <SharedTopics me={me} id={id} />}
+    </section>}
+  </>;
 }
 
 export function SourceGraph({ me, focus }: { me: Me; focus?: string }) {
@@ -178,13 +218,14 @@ export function SourceGraph({ me, focus }: { me: Me; focus?: string }) {
   return <>
     <PageHeading title="Knowledge graph" />
     {!sources ? <Waiting {...state} /> : (sources.length > 0 || offset > 0) && <div className="graph-toolbar">
-      <label htmlFor="graph-source">Focus source</label>
+      <label htmlFor="graph-source">Starting reading</label>
       <select id="graph-source" value={id ?? ""} onChange={(event) => router.push("/graph?source=" + event.target.value)}>
         {!sources.some((source) => source.id === id) && <option value={id}>Current focus</option>}
         {sources.map((source) => <option value={source.id} key={source.id}>{source.title} · {sourceKinds[source.kind]}</option>)}
       </select>
       {offset > 0 && <Button variant="quiet" onClick={() => page(offset - 50)}>Previous sources</Button>}
       {sources.length === 50 && <Button variant="quiet" onClick={() => page(offset + 50)}>More sources</Button>}
+      {id && <Action href={"/revision/compare?source=" + id} variant="secondary">Compare designs</Action>}
     </div>}
     {id ? <FocusGraph me={me} id={id} key={id} view={view} setView={setView} /> : sources && <section className="reading-empty">
       <span className="reading-icon"><Network size={26} aria-hidden /></span>

@@ -9,6 +9,8 @@ from bisect import bisect_right
 from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
+from .design_comparisons import index_design_facts
+
 MAX_TEXT = 120_000
 MAX_PAGES = 60
 WEB_BYTES = 2 * 1024 * 1024
@@ -201,6 +203,7 @@ def store_chunks(db, key, passages):
         cursor.executemany("""INSERT INTO source_chunks(owner,source_id,ordinal,page,start_offset,end_offset,passage)
             VALUES (%s,%s,%s,%s,%s,%s,%s)""",
             [(*key, index, *row) for index, row in enumerate(passages)])
+    index_design_facts(db, key)
 
 
 if __name__ == "__main__":

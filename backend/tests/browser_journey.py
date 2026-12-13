@@ -39,6 +39,15 @@ with sync_playwright() as playwright:
     def link(name):
         return page.get_by_role("link", name=name, exact=True)
 
+    def expect_revision(brief_text):
+        expect(page.locator(".reading-document")).to_have_count(0)
+        button("Read notes").click()
+        expect(page.get_by_role("heading", name="In brief")).to_be_visible()
+        expect(page.locator(".reading-document")).to_have_text(brief_text, use_inner_text=True)
+        expect(page.get_by_role("textbox")).to_have_count(0)
+        expect(button("Show source answer")).to_have_count(0)
+        expect(button("Mark reviewed")).to_be_enabled()
+
     page.goto(URL + "/knowledge/new")
     expect(page.get_by_role("heading", name="Sign in", exact=True)).to_be_visible()
     layout()
@@ -63,25 +72,30 @@ with sync_playwright() as playwright:
     article_title = page.get_by_role("heading", level=1).inner_text()
     article_calendar = page.locator(".scheduled-source").get_attribute("href")
     expect(page.locator(".reading-section").first).to_be_visible()
+    article_brief = page.locator(".reading-document").inner_text()
     expect(page.get_by_role("link", name=re.compile(r"^Passage \d+$"))).to_have_count(0)
     screenshot("digest")
     layout()
+    link("Open revision notes").click()
+    expect_revision(article_brief)
 
-    link("Add source").click()
-    button("Paste text").click()
-    page.get_by_label("Title", exact=True).fill("WebSockets Fleet Monitor")
-    page.get_by_label("Source text", exact=True).fill(
-        "The WebSocket API opens a two-way connection between a browser and a server. "
-        "WebSockets let dispatchers receive delivery updates from the server. Clients must reconnect after an interruption."
-    )
-    button("Create digest").click()
-    expect(page.get_by_role("heading", name="In brief")).to_be_visible()
+    def import_design(title, passage):
+        link("Add source").click()
+        button("Paste text").click()
+        page.get_by_label("Title", exact=True).fill(title)
+        page.get_by_label("Source text", exact=True).fill(passage)
+        button("Create digest").click()
+        expect(page.get_by_role("heading", name="In brief")).to_be_visible()
+
+    import_design("Chat presence", "Redis stores online sessions in a hash. Each key expires after 60 seconds.")
+    import_design("Seat reservations", "Redis stores seat holds in a sorted set. Each key expires after 5 minutes.")
     link("Explore connections").click()
     expect(page.get_by_role("heading", name="Knowledge graph")).to_be_visible()
-    page.get_by_role("button", name=re.compile(re.escape(article_title) + " · ")).click()
-    expect(page.get_by_role("region", name="Source comparison").get_by_role("heading", name=re.compile("[Ww]eb[Ss]ocket")).first).to_be_visible()
-    expect(page.get_by_role("region", name="Source comparison").get_by_role("link", name="Read digest")).to_have_count(2)
-    expect(page.locator(".graph-evidence-source mark")).to_have_count(2)
+    expect(page.get_by_role("region", name="Source comparison").get_by_role("heading", level=2)).to_be_visible(timeout=180_000)
+    expect(page.get_by_role("region", name="Source comparison").get_by_role("link", name="Chat presence", exact=True).first).to_be_visible()
+    expect(page.get_by_role("region", name="Related sources")).to_have_count(0)
+    expect(page.locator(".graph-evidence-source")).to_have_count(4)
+    expect(page.get_by_role("heading", name="TTL", exact=True)).to_be_visible()
     context = page.locator(".graph-source-context").first
     context.locator("summary").click()
     expect(context.locator("blockquote")).to_be_visible()
@@ -100,8 +114,8 @@ with sync_playwright() as playwright:
     page.set_viewport_size({"width": 1440, "height": 950})
     button("Compare").click()
     expect(page.locator(".graph-map")).to_have_count(0)
-    link("Focus this source").click()
-    expect(page.get_by_role("button", name=re.compile("WebSockets Fleet Monitor · "))).to_be_visible()
+    link("Explore this connected reading").click()
+    expect(page.locator(".graph-evidence-source").last.get_by_role("link", name="Seat reservations")).to_be_visible()
 
     if os.getenv("RECALLSHIFT_TEST_LIVE_FORMATTER") == "1":
         page.goto(URL + "/settings")
@@ -111,8 +125,11 @@ with sync_playwright() as playwright:
         with page.expect_response(lambda response: response.url.endswith("/digest/format"), timeout=60_000) as generation:
             page.goto(article_path)
         assert generation.value.ok, generation.value.text()
-        link("Read revision notes").click()
-        expect(page.locator(".reading-section").first).to_be_visible(timeout=55_000)
+        formatted = generation.value.json()
+        expect(page.locator(".reading-takeaway .source-quote")).to_have_text(formatted["takeaway"])
+        formatted_brief = page.locator(".reading-document").inner_text()
+        link("Open revision notes").click()
+        expect_revision(formatted_brief)
         screenshot("provider-revision")
         page.goto(URL + "/settings")
         page.get_by_label(re.compile("Format revision notes with")).uncheck()
@@ -153,7 +170,7 @@ with sync_playwright() as playwright:
     page.set_viewport_size({"width": 1440, "height": 950})
     link("Revision").click()
     expect(page.get_by_text("1 source to review", exact=True)).to_be_visible()
-    expect(page.get_by_label("Your answer")).to_have_count(0)
+    expect_revision(article_brief)
     layout()
     screenshot("revision")
 

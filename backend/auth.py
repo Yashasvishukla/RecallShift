@@ -133,7 +133,9 @@ class Preferences(BaseModel):
 def me(user: User, db: DB):
     row = db.execute("""SELECT id,username,budget,timezone,ai_processing,review_time,brief_provider
         FROM learners WHERE id=%s""", (user,)).fetchone()
-    return {**row, "formatter_provider": formatter_settings().provider}
+    config = formatter_settings()
+    return {**row, "formatter_provider": config.provider, "formatter_name": config.name,
+            "formatter_model": config.model}
 
 
 @router.put("/me")

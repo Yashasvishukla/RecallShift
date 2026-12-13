@@ -28,17 +28,17 @@ Up to 2,000 current chunks per learner, the database ranks every eligible vector
 
 The graph stores **technology → quoted occurrence → chunk → source**. Each occurrence has an owner, canonical technology, source ID, passage ordinal and a zero-based, end-exclusive character span on the extracted page. Adding a fiftieth Kafka reading adds its evidence once. The technology view can retrieve all fifty readings without materializing every possible pair.
 
-At capture for notes, or when parsing an import, the database recognizes named technologies, protocols, languages and design patterns. It normalizes spellings such as *web sockets* and *WebSockets*. It preserves the distinction between a generic service bus and the named Azure product. Within a chunk it separates sentences and explicit changes of subject, and keeps narrowly matched explanatory continuations. The graph shows the verbatim evidence, classifies explicit rationale and constraint clauses, and identifies a product only for supported constructions such as “Slack uses WebSockets”. Other passages keep their source title and wording. A missing field stays visible as missing. A mention or a negative statement can be valuable evidence in its own right.
+The occurrence index normalizes aliases and preserves the exact wording of mentions for lookup. The reading graph uses a second index of **subject, comparison dimension, stated choice, and citation**. Parsing populates both indexes in the same transaction for notes, pasted text, URLs and PDFs. An idle worker indexes earlier passages using the same extractor.
 
-These **synthetic readings** illustrate what the learner sees. They make no claim about either company's production architecture.
+The reading graph requires a distinct choice on at least one dimension with evidence in both readings. When a reading gives multiple values for the same dimension, the graph omits that dimension. After a difference qualifies a pair, the graph can also show choices the readings share. Each row opens the exact source wording. Semantic search remains available separately.
 
-| Dimension | WhatsApp exercise | Slack exercise |
+| Redis in two example readings | Chat presence | Reservation queue |
 | --- | --- | --- |
-| Mechanism in the reading | Push delivery receipts over WebSocket | Stream workspace events over WebSocket |
-| Reason in the reading | Polling wakes the phone | The dashboard needs current events |
-| Constraint in the reading | Clients must reconnect | No explicit constraint in this reading |
+| Storage structure | Online sessions in a hash | Seat holds in a sorted set |
+| Access pattern | Key lookup | Range scan |
+| TTL | 60 seconds | 5 minutes |
 
-The capture form schedules quoted explanations by default. If technology matching yields no card, the local extractor can schedule one explicit definition. Sources with no supported question remain searchable. Learners can turn automatic practice off, open the optional authoring form, or opt into Grok suggestions for an import. Grok suggestions require review before scheduling. API clients that omit `schedule_contexts` keep their existing behavior. Shared-technology practice pairs become eligible 24 hours after both endpoints first receive Good or Easy. The comparison asks for the role, rationale and operating constraints on each side. A miss repeats the ordering, and success switches the starting context.
+The capture form schedules quoted explanations by default. If technology matching yields no card, the local extractor can schedule one explicit definition. Sources with no supported question remain searchable. Learners can turn automatic practice off, open the optional authoring form, or opt into AI suggestions for an import. AI suggestions require review before scheduling. API clients that omit `schedule_contexts` keep their existing behavior. Shared-technology practice pairs become eligible 24 hours after both endpoints first receive Good or Easy. A comparison prompt asks about a dimension supported by the two approved passages. A learner can also approve a suggested association for ordinary recall. A miss repeats the ordering, and success switches the starting context.
 
 The local extractor is deliberately literal. Its finite English alias and phrase lists can miss unlisted patterns, explanations split across chunk boundaries, implicit subjects and reasons expressed without familiar cues. Reading titles provide provenance and can name a different system from the one discussed in a paragraph. The source link and exact evidence are available for checking these cases. Human-authored comparisons remain available for nuanced mechanisms and reversal conditions.
 

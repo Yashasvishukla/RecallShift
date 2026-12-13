@@ -8,7 +8,7 @@ import { api, Candidate, ImportStatus, Me, Note, SourceChunk, useAction } from "
 const stageText = {
   parse: "Reading source and extracting passages",
   embed: "Indexing passages for search",
-  extract: "Preparing Grok suggestions",
+  extract: "Preparing AI suggestions",
   done: "Source ready",
 };
 
@@ -122,7 +122,7 @@ export function ImportedSource({
           {["failed", "cancelled"].includes(job.status) && (
             <>
               <Button disabled={busy} onClick={() => void run(() => change("retry"))}>
-                {job.stage === "extract" ? "Retry Grok suggestions" : job.stage === "embed" ? "Retry indexing" : "Retry import"}
+                {job.stage === "extract" ? "Retry AI suggestions" : job.stage === "embed" ? "Retry indexing" : "Retry import"}
               </Button>
               {job.stage === "parse" && <Link href="/knowledge/new">Paste the source as a note</Link>}
             </>
@@ -227,7 +227,7 @@ function CandidateReview({ me, path, candidate, chunk, pdf, onSaved }: {
       <summary>{candidate.prompt}</summary>
       <p>
         {candidate.decision === "pending" ? "Awaiting approval" : candidate.decision === "approved" ? "Approved" : "Rejected"}
-        {" · "}{candidate.origin === "grok" ? "Grok suggestion" : "Manually written"}
+        {" · "}{candidate.origin === "manual" ? "Manually written" : "AI suggestion"}
         {chunk && <> · <a href={"#passage-" + chunk.ordinal}>{passageName(chunk, pdf)}</a></>}
       </p>
       {candidate.decision === "pending" ? (

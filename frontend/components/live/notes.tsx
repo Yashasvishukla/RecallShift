@@ -102,7 +102,24 @@ export function Source({ me, id }: { me: Me; id: string }) {
     timer = window.setTimeout(update, 1500);
     return () => { current = false; window.clearTimeout(timer); };
   }, [me.id, path, processing, setValue]);
-  if (!source) return <Waiting {...state} />;
+  const passageCount = source?.chunks?.length || (source?.passage ? 1 : 0);
+  useEffect(() => {
+    if (!passageCount) return;
+    function openPassage() {
+      const hash = window.location.hash.slice(1);
+      if (!/^passage-\d+$/.test(hash)) return;
+      const passage = document.getElementById(hash);
+      const original = passage?.closest("details");
+      if (passage && original) {
+        original.open = true;
+        passage.scrollIntoView();
+      }
+    }
+    openPassage();
+    window.addEventListener("hashchange", openPassage);
+    return () => window.removeEventListener("hashchange", openPassage);
+  }, [id, passageCount]);
+  if (!source || source.id !== id) return <Waiting {...state} />;
   const hasDigest = Boolean(source.digest.brief);
   const failed = source.job?.status === "failed" || source.job?.status === "cancelled";
   const original = source.final_url ?? (source.kind === "url" ? source.location : null);
@@ -115,7 +132,7 @@ export function Source({ me, id }: { me: Me; id: string }) {
       <h1>{source.title}</h1>
     </header>
     {hasDigest && <div className="reading-actions digest-actions">
-      <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> Read revision notes</Action>
+      <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> Open revision notes</Action>
       <Action variant="secondary" href={"/graph?source=" + id}><Network size={17} aria-hidden /> Explore connections</Action>
       {source.digest.review.due_at && <Link className="scheduled-source" href={calendarHref(source.digest.review.due_at, me)}>
         Review scheduled for {date(source.digest.review.due_at, me)}
@@ -135,12 +152,12 @@ export function Source({ me, id }: { me: Me; id: string }) {
       </div>
       {error}
     </div>}
-    <ReadingBrief digest={source.digest} me={me} />
-    {source.kind !== "url" && (!!source.chunks?.length || !!source.passage) &&
+    <ReadingBrief key={id} digest={source.digest} me={me} />
+    {(!!source.chunks?.length || !!source.passage) &&
       <details className="reading-original" id="original-text">
-        <summary>Original text</summary>
+        <summary>{source.kind === "url" ? "Saved article text" : "Original text"}</summary>
         <div className="original-copy">{source.chunks?.length ? source.chunks.map((chunk) =>
-          <p id={"passage-" + chunk.ordinal} key={chunk.ordinal}>{chunk.passage}</p>) : <p>{source.passage}</p>}</div>
+          <p id={"passage-" + chunk.ordinal} key={chunk.ordinal}>{chunk.passage}</p>) : <p id="passage-0">{source.passage}</p>}</div>
       </details>}
   </article>;
 }
@@ -154,7 +171,7 @@ export function Library({ me }: { me: Me }) {
     <LibrarySearch me={me} onQuery={setSearching} />
     {!searching && (!notes ? <Waiting {...state} /> : !notes.length && !page ? <section className="reading-empty">
       <span className="reading-icon"><BookOpen size={26} aria-hidden /></span>
-      <h2>Your library is empty</h2>
+      <h2>œYour library is empty</h2>
       <p>Start with an article, text, or PDF.</p>
       <Action href="/knowledge/new">Add source</Action>
     </section> : <section className="reading-card library-list" aria-label="Saved sources">

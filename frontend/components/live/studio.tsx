@@ -191,7 +191,7 @@ function Question({
               )}
             </details>}
             {q.can_load_examples && me.ai_processing && (
-              <RevisionExamples session={s} owner={me.id} disabled={busy || !!pending} />
+              <RevisionExamples session={s} owner={me.id} provider={me.formatter_name} disabled={busy || !!pending} />
             )}
             <fieldset disabled={busy}>
               <legend>{q.mode === "recall" ? "Self-rate your recall" : "Self-rate your answer"}</legend>

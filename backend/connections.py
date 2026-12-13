@@ -31,13 +31,33 @@ def add_connection_item(db, owner, id, kind, rationale, boundary, endpoints):
          f"{rationale}\n\nBoundary condition: {boundary}", Jsonb(card.to_dict()), card.due))
 
 
+def cited_differences(db, owner, left, right):
+    # A source can have many approved cards. Only facts actually quoted by these two cards qualify.
+    return db.execute("""WITH choices AS (
+        SELECT i.id,i.source_id,f.topic,f.facet,min(f.choice) AS choice FROM items i
+        JOIN design_facts f ON (f.owner,f.source_id)=(i.owner,i.source_id)
+            AND (i.chunk_ordinal IS NULL OR f.ordinal=i.chunk_ordinal)
+        JOIN source_chunks c ON (c.owner,c.source_id,c.ordinal)=(f.owner,f.source_id,f.ordinal)
+        WHERE i.owner=%s AND i.id IN (%s,%s) AND strpos(i.reference,
+            substr(c.passage,f.quote_start-c.start_offset+1,f.quote_end-f.quote_start))>0
+        GROUP BY i.id,i.source_id,f.topic,f.facet HAVING min(f.choice)=max(f.choice)
+    ) SELECT a.topic,a.facet FROM choices a JOIN choices b USING(topic,facet)
+        WHERE a.id=%s AND b.id=%s AND a.source_id<>b.source_id AND a.choice<>b.choice
+        AND NOT EXISTS (SELECT 1 FROM design_facts f WHERE f.owner=%s
+            AND (f.topic,f.facet)=(a.topic,a.facet)
+            AND ((f.source_id=a.source_id AND f.choice<>a.choice)
+              OR (f.source_id=b.source_id AND f.choice<>b.choice)))
+        ORDER BY a.topic,a.facet""",
+        (owner, left, right, left, right, owner)).fetchall()
+
+
 def discover(db, owner, id):
     matches = db.execute("""WITH focus AS (
         SELECT id,source_id,reference,graph_technologies,graph_terms FROM items
         WHERE owner=%s AND id=%s AND source_id IS NOT NULL
     ), candidates AS (
         (SELECT i.id FROM focus f JOIN items i ON i.owner=%s
-         WHERE i.source_id IS NOT NULL AND i.id<>f.id AND i.reference<>f.reference
+         WHERE i.source_id IS NOT NULL AND i.source_id<>f.source_id AND i.reference<>f.reference
          AND i.graph_technologies && f.graph_technologies
          ORDER BY i.id DESC LIMIT 80)
         UNION
@@ -68,17 +88,23 @@ def discover(db, owner, id):
     """, (owner, id, owner, owner, owner, owner, id, id)).fetchall()
     for match in matches:
         technologies = match["technologies"]
-        kind, decision = ("shared_technology", "approved") if technologies else ("related_to", "suggested")
-        rationale = (f"Both approved passages name {', '.join(technologies)}."
-                     if technologies else "These passages use several of the same terms.")
-        boundary = ("Use each passage to explain what the technology does in that context."
-                    if technologies else "Check what the passages actually have in common.")
-        terms = technologies or match["terms"][:8]
+        differences = cited_differences(db, owner, id, match["id"]) if technologies else []
+        if differences:
+            kind, decision = "shared_technology", "approved"
+            terms = sorted({row["topic"] for row in differences})
+            dimensions = ", ".join(f'{row["topic"]} ({row["facet"]})' for row in differences)
+            rationale = f"The passages describe different choices for {dimensions}."
+            boundary = "Use the choices stated in each passage."
+        else:
+            kind, decision = "related_to", "suggested"
+            terms = technologies or match["terms"][:8]
+            rationale = "These passages mention " + ", ".join(terms) + "."
+            boundary = "Check what the passages actually have in common."
         edge = db.execute("""INSERT INTO connections(owner,left_id,right_id,kind,rationale,boundary,
             decision,matched_terms) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
             ON CONFLICT DO NOTHING RETURNING id""",
             (owner, match["id"], id, kind, rationale, boundary, decision, terms)).fetchone()
-        if edge and technologies:
+        if edge and differences:
             add_connection_item(db, owner, edge["id"], kind, rationale, boundary,
                                 evidence(db, owner, match["id"], id))
     db.execute("UPDATE items SET graph_indexed=true WHERE owner=%s AND id=%s", (owner, id))

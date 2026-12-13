@@ -5,6 +5,7 @@ const fixed = [
   "/login",
   "/dashboard",
   "/revision",
+  "/revision/compare",
   "/knowledge",
   "/knowledge/new",
   "/connections",
@@ -31,7 +32,7 @@ export default async function Page({
   const path = "/" + (await params).segments.join("/");
   if (!fixed.includes(path) && !record.test(path)) notFound();
   const query = await searchParams;
-  const source = path === "/graph" ? query.source : undefined;
+  const source = path === "/graph" || path === "/revision/compare" ? query.source : undefined;
   const date = path === "/calendar" && typeof query.day === "string" &&
     /^\d{4}-\d{2}-\d{2}$/.test(query.day) && Number(query.day.slice(0, 4)) >= 1902 &&
     Number(query.day.slice(0, 4)) <= 9996 ? new Date(query.day + "T12:00:00Z") : null;

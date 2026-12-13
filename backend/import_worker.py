@@ -10,7 +10,9 @@ from psycopg.types.json import Jsonb
 from .candidates import add_candidate
 from .calendar import ensure_slot
 from .contexts import schedule_source
-from .extraction import grok_model, propose, reserve_generation, run_extraction
+from .design_comparisons import index_design_facts
+from .extraction import propose, reserve_generation, run_extraction
+from .provider_settings import configuration_issue, formatter_settings, provider_message
 from .embeddings import VERSION, EmbeddingUnavailable, embed
 from .parsing import ImportFailure, chunks, fetch_page, page_title, pdf_pages, store_chunks
 from .reading import save_digest
@@ -36,6 +38,15 @@ def claim(db):
         job = db.execute("""SELECT owner,source_id,stage,attempts,reindex_only FROM import_jobs
             WHERE status IN ('queued','running') AND available_at<=now()
             ORDER BY available_at,source_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
+        if not job:
+            legacy = db.execute("""SELECT owner,source_id FROM import_jobs WHERE design_backfill
+                ORDER BY owner,source_id FOR UPDATE SKIP LOCKED LIMIT 1""").fetchone()
+            if legacy:
+                key = (legacy["owner"], legacy["source_id"])
+                scope(db, key[0])
+                index_design_facts(db, key)
+                db.execute("UPDATE import_jobs SET design_backfill=false WHERE owner=%s AND source_id=%s", key)
+                return {}
         if not job and os.getenv("QWEN_EMBEDDINGS_URL"):
             job = db.execute("""SELECT owner,source_id,'embed' AS stage,0 AS attempts,true AS reindex_only
                 FROM import_jobs WHERE status='ready' AND available_at<=now()
@@ -112,44 +123,44 @@ def save_embeddings(db, key, rows):
                 [(vector, VERSION, *key, ordinal) for ordinal, vector in rows])
 
 
-def generation_state(db, key):
+def generation_state(db, key, config):
     return db.execute("""SELECT i.generate,i.generation,
-        l.ai_processing AND l.brief_provider='xai' AND l.ai_consent_version=i.consent_version AS allowed
+        l.ai_processing AND l.brief_provider=%s AND l.ai_consent_version=i.consent_version AS allowed
         FROM source_imports i JOIN learners l ON l.id=i.owner
-        WHERE i.owner=%s AND i.source_id=%s FOR SHARE OF l""", key).fetchone()
+        WHERE i.owner=%s AND i.source_id=%s FOR SHARE OF l""", (config.provider, *key)).fetchone()
 
 
 def extract(db, key, token, passages):
+    config = formatter_settings()
     with db.transaction():
         scope(db, key[0])
         if not still_leased(db, key, token):
             return None, None
-        state = generation_state(db, key)
+        state = generation_state(db, key, config)
     if not state["generate"]:
         return None, None
     if not state["allowed"]:
-        return None, "Grok access changed. The source is still available."
+        return None, "AI access changed. The source is still available."
 
     def load_or_generate(inputs):
         with db.transaction():
             scope(db, key[0])
             if not still_leased(db, key, token):
                 return {}
-            state = generation_state(db, key)
+            state = generation_state(db, key, config)
             if not state["allowed"]:
                 return {}
             if state["generation"] is not None:
                 return state["generation"]
-            model, secret = grok_model()
-            if not model or not secret:
-                raise ImportFailure("Grok is unavailable on this server. The source is still available.")
+            if issue := configuration_issue(config):
+                raise ImportFailure(provider_message(config, issue))
             if reserve_generation(db, key[0]) is None:
-                raise ImportFailure("Today's Grok allowance is used. You can retry tomorrow.")
-        payload = propose(inputs, model, secret)
+                raise ImportFailure("Today's AI allowance is used. You can retry tomorrow.")
+        payload = propose(inputs, config)
         payload["ordinals"] = [row["ordinal"] for row in inputs]
         with db.transaction():
             scope(db, key[0])
-            if not still_leased(db, key, token) or not generation_state(db, key)["allowed"]:
+            if not still_leased(db, key, token) or not generation_state(db, key, config)["allowed"]:
                 return {}
             db.execute("UPDATE source_imports SET generation=%s WHERE owner=%s AND source_id=%s",
                        (Jsonb(payload), *key))
@@ -157,20 +168,23 @@ def extract(db, key, token, passages):
 
     result = run_extraction(passages, load_or_generate)
     if not result["verified"]:
-        return result, "Grok found no supported practice questions."
+        return result, "The model found no supported practice questions."
     return result, None
 
 
 def save_extracted(db, key, result):
     message = None
     if result and result["raw"]:
-        if generation_state(db, key)["allowed"]:
+        config = formatter_settings()
+        # Older checkpoints were exclusively generated by xAI.
+        provider = result["raw"].get("provider", "xai")
+        if provider == config.provider and generation_state(db, key, config)["allowed"]:
             passages = {row["ordinal"]: row for row in result["passages"]}
             for proposal in result["verified"]:
-                add_candidate(db, key, proposal, passages[proposal.ordinal], origin="grok",
+                add_candidate(db, key, proposal, passages[proposal.ordinal], origin="grok" if provider == "xai" else provider,
                               model=result["raw"]["model"], pipeline=result["raw"]["pipeline"])
         else:
-            message = "Grok access changed. The source is still available."
+            message = "AI access changed. The source is still available."
     db.execute("UPDATE source_imports SET generation=NULL WHERE owner=%s AND source_id=%s", key)
     return message
 
