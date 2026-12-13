@@ -4,7 +4,7 @@
 
 - **Lightweight imports.** Run `QWEN_EMBEDDINGS_URL= docker compose up -d --build web worker` to use article digests, keyword search, and shared-technology connections without a local model.
 - **Semantic indexing.** The default stack runs Qwen locally and caches roughly 1.2 GB of weights on first startup. The worker fills missing and outdated embeddings in the background. The previous `compose.semantic.yaml` command remains compatible.
-- **Groq for revision.** Set `GROQ_API_KEY` in `.env`. Restart the API and enable **Format revision notes with Groq** in Settings.
+- **OpenRouter for generation.** Set `OPENROUTER_API_KEY` locally and follow the [configuration steps](#switch-generation-models).
 
 Run `docker compose ps` to check service status or `docker compose logs -f worker` to follow imports. Compose runs pending database migrations before the API and worker start.
 
@@ -37,9 +37,13 @@ CREATE DATABASE recallshift;
 \i backend/008_calendar.sql
 \i backend/009_graph_retrieval.sql
 \i backend/010_formatter_provider.sql
+\i backend/011_design_facts.sql
+\i backend/012_comparison_evidence.sql
+\i backend/013_openrouter.sql
+\i backend/014_refresh_design_evidence.sql
 ```
 
-On an existing database, apply pending migrations in order. Create the worker login before applying `002_source_grounding.sql`.
+On an existing database, apply pending migrations in order. Migrations 012 and 014 clear the derived design index and schedule a rebuild from saved passages. Run the updated worker to repopulate the graph. During this rebuild, some comparisons will be unavailable. Create the worker login before applying `002_source_grounding.sql`.
 
 Start the API with a connection URL for the restricted `recallshift_app` role. `COOKIE_SECURE=false` enables cookies for localhost HTTP. The API defaults to secure cookies for HTTPS.
 
@@ -69,8 +73,11 @@ From the frontend directory, run `npm run check` for TypeScript checks.
 
 ## Digests, graph, and revision
 
-- **Digest.** Ingestion stores ranked excerpts with the original source. The app opens a single reading brief with a takeaway, descriptive headings, and short paragraphs or bullets. An enabled provider can format the same brief on the digest and revision screens. Inline emphasis and code render as text elements.
-- **Graph.** Qwen embeddings and PostgreSQL full-text search retrieve candidates. A connection uses wording found in both sources. Semantic comparison uses the same passages as the selected evidence, and single-word matches need shared context in both excerpts. The Graph page opens a side-by-side comparison and offers a map of the same links. Each excerpt comes from one continuous section of the source, with more context available on demand. Connections describe shared topics. The saved material may contain different claims about that topic.
+See the [worked example and evidence checks](revision-comparison.md).
+
+- **Digest.** Ingestion stores ranked excerpts with the original source. The app opens a single reading brief with a takeaway, descriptive headings, and short paragraphs or bullets. An enabled provider selects excerpt IDs and predefined headings. Each displayed point keeps the original wording and links to its saved passage.
+- **Compare designs.** Revision preselects readings added or marked reviewed today in the learner's time zone. The learner can compare two to six readable sources from the library. On request, the enabled formatter extracts decisions from every saved passage, aligns them by design question, and reviews the resulting rows against verbatim quotes and their context. The table links to the evidence and leaves unsupported cells empty. Each comparison uses one entry from the daily formatting allowance. Generation runs on demand and the results stay in the current view.
+- **Graph.** Parsing saves component uses, operational choices, and their page offsets in `design_facts` alongside the passages. An idle worker backfills existing readings from their saved text. The comparison joins facts by subject and question, requires an unambiguous value in each reading and at least one concrete difference, then ranks the qualifying readings. Equivalent durations compare equal. Each point opens its source quotation. Local rules recognize explicit English usage statements and scoped configuration fields. Implicit uses and ambiguous statements can be missed. The separate `/sources/{id}/graph/topics` endpoint supports lexical and vector topic discovery.
 - **Calendar.** A ready source receives the first available 15-minute slot in the two-hour window starting at the preferred local review time (6:00 p.m. by default). **Mark reviewed** schedules the next occurrence after 1, 3, 7, 14, then 30 days. Drag a slot in the calendar or open it to choose a date and time to the minute. Overdue reviews remain available in Revision. Time-zone offsets follow the saved IANA zone. Retries after a saved move or completion return the same result, and stale edits prompt a reload.
 - **Phase two.** The planned midnight job will group sources by the user's just-ended local day, calculate the same source relationships, and save the results for the next scheduled review. Use a per-owner, local-date processing key for safe retries. Sources still parsing or indexing at midnight should be picked up by a catch-up run.
 
@@ -86,9 +93,30 @@ HF_HUB_OFFLINE=1 .venv/bin/python -m uvicorn backend.embeddings:app --host 127.0
 
 Start the API and import worker with `QWEN_EMBEDDINGS_URL=http://127.0.0.1:8148`. The service loads the pinned model offline. The worker indexes existing keyword-only sources and older embedding versions as background work. Sources remain searchable by text during indexing.
 
-Set `GROQ_API_KEY` on the API server to enable Groq. `GROQ_MODEL` defaults to `openai/gpt-oss-120b` and can select a Groq model with strict structured output. The API also recognizes an existing Groq key stored in `XAI_API_KEY`. For xAI, set `XAI_API_KEY` and `GROK_MODEL` with a valid xAI credential. On Compose, run `docker compose up -d api` after changing formatter settings in `.env`. The connection check in **Settings** verifies credentials and model availability without sending saved text. [Groq structured outputs](https://console.groq.com/docs/structured-outputs)
+### Switch generation models
 
-Opening a digest or revision sends selected excerpts only after the learner opts in to the configured provider. Switching providers requires separate consent. The API validates evidence IDs and caches the brief. Local formatting remains available during an outage. The allowance is 20 calls per learner per UTC day, shared with legacy generation endpoints.
+The API and import worker use the same generation client in `backend/llm.py`. Choose one provider for both processes. Docker Compose reads the local `.env`. For direct Python startup export the same variables in both server shells. Keep credentials out of the browser and version control.
+
+| `LLM_PROVIDER` | Credential | Model setting | Default |
+| --- | --- | --- | --- |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_MODEL` | `meta/muse-ember-1.1:free` |
+| `groq` | `GROQ_API_KEY` | `GROQ_MODEL` | `openai/gpt-oss-120b` |
+| `xai` | `XAI_API_KEY` | `GROK_MODEL` | Set the desired xAI model explicitly |
+
+1. Set `LLM_PROVIDER=openrouter` and add an [OpenRouter API key](https://openrouter.ai/settings/keys). Use the model ID from the [model page](https://openrouter.ai/meta/muse-ember-1.1:free). Omit the page URL and endpoint query string. OpenRouter may route between eligible hosting providers for the selected model.
+2. For the initial update, run `docker compose up -d --build api worker web`. Migration 013 adds the provider choice and suggestion provenance without transferring prior consent.
+3. Use **Settings → Check OpenRouter connection** to check the key and public model listing. This sends no saved reading and does not test inference. Enable **Format revision notes with OpenRouter** and save to opt in. When opening a brief, excerpts are sent to the configured service. Comparing readings sends their saved passages. Optional examples and practice suggestions also send text when requested.
+4. To change models, set `OPENROUTER_MODEL` to a different named `:free` ID with [JSON Schema support](https://openrouter.ai/docs/guides/features/structured-outputs). Run `docker compose up -d api worker` to recreate both containers with the new environment. A plain restart does not reload Compose variables. Recheck the connection and evaluate a known comparison. The server ignores briefs cached for a different provider or requested model. Consent applies to the provider, so changing only the model keeps existing consent.
+
+OpenRouter requests set `provider.require_parameters` and [price ceilings](https://openrouter.ai/docs/guides/routing/provider-selection) of zero for prompt, completion and request charges. Paid IDs and the random model router are excluded. Missing keys, unavailable models, rate limits and malformed responses never trigger a switch to another generation service. Local briefs stay available. A failed comparison returns an error without displaying partially reviewed rows.
+
+The app allows 20 generation operations per learner per UTC day. A comparison can make multiple upstream requests, one per extraction batch plus alignment and evidence review when warranted. [OpenRouter limits](https://openrouter.ai/docs/api/reference/limits) apply separately. Local Qwen embeddings and the rule-based graph are independent of generation.
+
+For Muse Ember 1.1 free, comparison requests use low reasoning effort. The completion allowance includes reasoning and the final JSON. Extraction gets 12,288 tokens, while alignment and evidence review each get 8,192. A truncated or malformed response can trigger one extra request per comparison with 16,384 tokens after the API rechecks permission. Only the failed stage or batch runs again. The API discards incomplete output and still requires a full evidence review. Refusals, rate limits and provider outages do not trigger this retry.
+
+If a comparison fails, check the stage and failure category in the error message or run `docker compose logs --tail 100 api`. Comparison warnings contain the stage, provider, error category and retry decision. They omit credentials, saved text and model output.
+
+For compatibility, when `LLM_PROVIDER` is omitted the server prefers OpenRouter if its key or model is set. Otherwise it detects legacy Groq or xAI credentials, including a Groq key in `XAI_API_KEY`. New installations should choose a provider explicitly. Tests use synthetic inputs and simulated provider responses.
 
 ## How imports and search work
 
@@ -98,7 +126,7 @@ Opening a digest or revision sends selected excerpts only after the learner opts
 | Stage progress | The same transaction updates the job and appends a progress event. The source screen refreshes while the import is active. The digest is available as soon as parsing commits. After cancellation or failure, retry starts at the last committed stage. |
 | Qwen embeddings | Qwen3-Embedding-0.6B runs locally and stores normalized 1,024-dimensional vectors tagged with the model and query instruction version. Each embedded batch commits to PostgreSQL, so a retry can resume at the next unfinished passage. Keeping inference in a separate process isolates model memory from the API and FSRS. |
 | Hybrid search | PostgreSQL full-text search retrieves identifiers and pgvector retrieves related passages. Reciprocal rank fusion favors sources found by both. Results link to their evidence and can be filtered by source type. Exact cosine retrieval covers smaller libraries. Above 2,000 current embedded chunks per learner, a bounded cosine query can use the HNSW index. A short source list falls back to exact ranking. |
-| Legacy extraction and approval | LangGraph runs structured Grok extraction and verifies the quoted evidence. PostgreSQL checkpoints the provider result so a restart after that commit can continue verification without another request. The learner can edit, approve, or reject each candidate. Approval creates one FSRS item and retains the source version and location. |
+| Legacy extraction and approval | LangGraph runs structured extraction through the configured service and verifies the quoted evidence. PostgreSQL checkpoints the provider result so a restart after that commit can continue verification without another request. The learner can edit, approve, or reject each candidate. Approval creates one FSRS item and retains the source version and location. |
 
 This implementation keeps the queue and extraction checkpoint in the same PostgreSQL schema as source data. Private PDFs and bounded web snapshots are stored in PostgreSQL. The current importer captures a single immutable snapshot per fingerprint.
 
@@ -114,6 +142,8 @@ TEST_WORKER_DATABASE_URL='postgresql://recallshift_worker:<password>@127.0.0.1:5
 ```
 
 The tests cover review scheduling, connections and transfer, import recovery, search, evidence validation, and learner isolation. The generation tests use a synthetic provider response to exercise evidence validation and recovery.
+
+With the frontend running and `TEST_DATABASE_URL` pointing to a disposable, migrated test database, run `.venv/bin/python -m backend.tests.browser_comparison` to exercise comparison and revision links through Chrome. It routes API calls through the FastAPI test client with simulated provider responses.
 
 With the app running against the test database, run the browser journey from the repository root. It imports a public article using only its URL, reads the formatted brief, follows a graph connection, drags a calendar slot, changes the time in the mobile form, and retries a review after a simulated lost response. It checks desktop and narrow layouts with reduced motion.
 

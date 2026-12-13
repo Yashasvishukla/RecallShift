@@ -12,6 +12,7 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints, TypeAd
 from .auth import DB, User
 from .embeddings import VERSION
 from .parsing import ImportFailure, web_address
+from .provider_settings import formatter_settings
 
 router = APIRouter()
 PDF_BYTES = 5 * 1024 * 1024
@@ -106,8 +107,9 @@ def enqueue(data: ImportSource, user, db):
         data.generate, *([True] if data.schedule_contexts else []),
     ], ensure_ascii=False).encode()).hexdigest()
     # Serialize capture receipts for this owner so concurrent duplicates resolve to one import.
-    preferences = db.execute("""SELECT ai_processing AND brief_provider='xai' AS ai_processing,ai_consent_version FROM learners
-        WHERE id=%s FOR NO KEY UPDATE""", (user,)).fetchone()
+    config = formatter_settings()
+    preferences = db.execute("""SELECT ai_processing AND brief_provider=%s AS ai_processing,ai_consent_version FROM learners
+        WHERE id=%s FOR NO KEY UPDATE""", (config.provider, user)).fetchone()
     prior = db.execute("""SELECT i.source_id,i.fingerprint FROM import_requests r
         JOIN source_imports i USING(owner,source_id) WHERE r.owner=%s AND r.key=%s""",
         (user, data.id)).fetchone()
@@ -122,7 +124,7 @@ def enqueue(data: ImportSource, user, db):
     source_id = existing["source_id"] if existing else data.id
     if not existing:
         if data.generate and not preferences["ai_processing"]:
-            raise HTTPException(422, "Enable AI suggestions in Settings before sending passages to Grok.")
+            raise HTTPException(422, f"Enable {config.name} in Settings before requesting suggestions.")
         derive_title = isinstance(data, URLImport) and data.title is None
         title = urlsplit(location).hostname[:180] if derive_title else data.title
         inserted = db.execute("""INSERT INTO sources(owner,id,title,passage,kind) VALUES (%s,%s,%s,%s,%s)

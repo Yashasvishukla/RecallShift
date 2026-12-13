@@ -8,26 +8,49 @@ from psycopg.types.json import Jsonb
 
 from .auth import DB, User
 from .embeddings import VERSION
+from .evidence import neighboring_statements
 from .reading import COMMON, SENTENCE
 
 router = APIRouter()
 MAX_NEIGHBORS = 6
-SAMPLES = 8
+SAMPLES = 16
 CANDIDATES = 40
 NEIGHBOR_DEPTH = 24
 WORD = re.compile(r"[^\W_][\w-]*", re.UNICODE)
 GENERIC = COMMON | set(
     "across application applications article basic based build chapter code component content "
-    "context data designed different documentation example feature framework general getting guide information "
+    "context data design designed high-level low-level interview requirement different documentation example feature framework general getting guide information "
     "input install introduction library model output overview pattern process product project "
-    "protocol result section server service software standard start system technology tool using version".split()
+    "protocol result section server service software standard start system technology tool using version "
+    "success failure successful response request return status".split()
 )
 PHRASE_BOUNDARY = COMMON | set("a an as at be by do go he if in is it me my no of on or so to up us we".split())
 CONDITION = re.compile(r"^if\b|\b(?:only if|only when|must|cannot|unless|requires?)\b", re.I)
 APPLICATION = re.compile(r"\b(?:used (?:to|for|in)|for example|applied (?:to|in)|use case)\b", re.I)
 MECHANISM = re.compile(r"\b(?:works by|operates by|is implemented by|achieves [^.;]+ by)\b", re.I)
 DEFINITION = re.compile(r"^\s+(?:(?:is|are) (?:a|an|the|defined as)|means|refers to|stands for)\b", re.I)
+PREDICATE = re.compile(r"\s+(?:is (?:a|an|defined as)|means|refers to|works by|requires?|enables?|allows?|is used (?:for|to))\b", re.I)
 QUOTE_LIMIT = 360
+DETAIL_AFTER_TOPIC = (
+    ("Definition", r"(?:is|are) (?:defined as |(?=an? |the ))|refers? to |means? "),
+    ("Requirement", r"(?:requires?|must) "),
+    ("Mechanism", r"(?:works?|operates?) by "),
+    ("Use", r"(?:is|are) used (?:for|to) |(?:lets?|allows?|enables?) "),
+)
+
+
+def comparison_detail(line, start, end):
+    # Strip only a simple subject and its predicate. Keep qualifiers and negation in the claim.
+    if line[:start].strip().lower() not in {"", "a", "an", "the"}:
+        return None
+    tail = line[end:].lstrip()
+    for label, pattern in DETAIL_AFTER_TOPIC:
+        match = re.match(pattern, tail, re.I)
+        if match:
+            text = tail[match.end():]
+            if len(text.split()) >= 2:
+                return {"label": label, "text": text}
+    return None
 
 
 def normalize(word):
@@ -46,7 +69,16 @@ class Signals:
         self.important = {normalize(word) for word in self.names.values()
                           if normalize(word) not in GENERIC and (len(word) >= 5 or word.isupper())}
         self.phrases = {}
+        self.subjects = set()
+        self.named_tools = {normalize(m[1]) for m in re.finditer(
+            r"\b(?:uses?|adopts?|implements?) (?:an? |the )?([A-Z][\w-]+) (?:to|for)\b", text)}
         for sentence in SENTENCE.split(text):
+            predicate = PREDICATE.search(sentence)
+            if predicate:
+                subject = re.sub(r"^(?:a|an|the)\s+", "", sentence[:predicate.start()].strip(), flags=re.I)
+                term = tuple(map(normalize, WORD.findall(subject)))
+                if 2 <= len(term) <= 4 and len(set(term) & self.important) >= 2:
+                    self.subjects.add(term)
             words = WORD.findall(sentence)
             for size in (2, 3, 4):
                 for index in range(len(words) - size + 1):
@@ -78,17 +110,21 @@ def vector_neighbors(db, owner, source_id):
             FROM source_chunks c WHERE c.owner=%s AND c.source_id<>%s
                 AND c.embedding IS NOT NULL AND c.embedding_version=%s
             ORDER BY distance LIMIT %s
-        ) n WHERE n.distance<=0.28
+        ) n
+    ), distinct_chunks AS (
+        SELECT DISTINCT ON (source_id,ordinal) * FROM neighbors ORDER BY source_id,ordinal,distance,focal
     ), best AS (
-        SELECT DISTINCT ON (source_id) * FROM neighbors ORDER BY source_id,distance,focal,ordinal
+        SELECT *,row_number() OVER (PARTITION BY source_id ORDER BY distance,ordinal) AS rank
+        FROM distinct_chunks
     )
-    SELECT source_id,focal,ordinal,1-distance AS score FROM best ORDER BY distance,source_id LIMIT %s""",
-        (SAMPLES, owner, source_id, VERSION, owner, source_id, VERSION, NEIGHBOR_DEPTH, CANDIDATES)).fetchall()
+    SELECT source_id,focal,ordinal,1-distance AS score FROM best WHERE rank<=4
+        ORDER BY rank,distance,source_id LIMIT %s""",
+        (SAMPLES, owner, source_id, VERSION, owner, source_id, VERSION, NEIGHBOR_DEPTH, 4*CANDIDATES)).fetchall()
 
 
 def candidate_passages(db, owner, source, query, vector, focus_ordinals):
-    ids = [row["source_id"] for row in vector]
-    pairs = {row["source_id"]: row["ordinal"] for row in vector}
+    ids = list(dict.fromkeys(row["source_id"] for row in vector))[:CANDIDATES]
+    pairs = {str(id): [row["ordinal"] for row in vector if row["source_id"] == id] for id in ids}
     return db.execute("""WITH terms AS (SELECT to_tsquery('english',%s) AS q),
     lexical AS (
         SELECT c.source_id,max(ts_rank_cd(to_tsvector('english',c.passage),q)) AS score
@@ -99,7 +135,7 @@ def candidate_passages(db, owner, source, query, vector, focus_ordinals):
     ), matches AS (
         SELECT c.source_id,s.title,s.kind,c.ordinal,c.passage,c.embedding,c.embedding_version,row_number() OVER (
             PARTITION BY c.source_id ORDER BY
-                (c.ordinal=(%s::jsonb->>c.source_id::text)::integer) DESC NULLS LAST,
+                ((%s::jsonb->c.source_id::text) @> to_jsonb(ARRAY[c.ordinal])) DESC NULLS LAST,
                 ts_rank_cd(to_tsvector('english',c.passage),q) DESC,c.ordinal
         ) AS rank
         FROM candidates m JOIN source_chunks c ON c.owner=%s AND c.source_id=m.source_id
@@ -112,7 +148,7 @@ def candidate_passages(db, owner, source, query, vector, focus_ordinals):
           AND f.embedding_version=%s AND f.embedding IS NOT NULL
     ) scores ON m.embedding_version=%s AND m.embedding IS NOT NULL
     WHERE m.rank<=%s ORDER BY m.source_id,m.rank""",
-        (query, owner, source, CANDIDATES, ids, Jsonb({str(id): n for id, n in pairs.items()}),
+        (query, owner, source, CANDIDATES, ids, Jsonb(pairs),
          owner, owner, source, focus_ordinals, VERSION, VERSION, SAMPLES)).fetchall()
 
 
@@ -142,11 +178,20 @@ def evidence_aspect(text, end):
     return None
 
 
-def evidence_excerpt(row, term):
+def quote_words(line):
+    return tuple(word.casefold() for word in WORD.findall(line))
+
+
+def evidence_excerpt(row, term, exclude=()):
     text = row["passage"]
     options = []
     for fragment in SENTENCE.split(text):
         line = fragment.strip()
+        tokens = quote_words(line)
+        if (len(tokens) < 4 or tokens in exclude or
+                (not line.endswith((".", "!", "?")) and not CONDITION.search(line)
+                 and not PREDICATE.search(line) and len(tokens) < 9)):
+            continue
         span = topic_span(line, term)
         if not span:
             continue
@@ -173,8 +218,21 @@ def evidence_excerpt(row, term):
         "before": line[left:start], "match": line[start:end], "after": line[end:right],
         "leading_cut": left > 0, "trailing_cut": right < len(line),
         "aspect": aspect if left == 0 and right == len(line) else None,
+        "detail": comparison_detail(line, start, end) if left == 0 and right == len(line) else None,
         "context": text,
     }
+
+
+def shared_detail(focus, related, term):
+    # Only describe a second point of overlap if it appears in both displayed quotes.
+    left, right = Signals(focus["quote"]), Signals(related["quote"])
+    candidates = [phrase for phrase in left.phrases.keys() & right.phrases.keys()
+                  if set(phrase).isdisjoint(term) and len(set(phrase) & left.important) >= 2]
+    for phrase in sorted(candidates, key=lambda p: (len(p), p)):
+        span = topic_span(focus["quote"], phrase)
+        if span and topic_span(related["quote"], phrase):
+            return focus["quote"][span[0]:span[1]]
+    return None
 
 
 def verify_relation(left_title, right_title, left, right, frequencies, library_size):
@@ -196,43 +254,86 @@ def verify_relation(left_title, right_title, left, right, frequencies, library_s
                 title_support = int(left_title.contains(term)) + int(right_title.contains(term))
                 content_support = len(set(term) & distinctive)
                 other_context = len(distinctive - set(term))
+                if not (set(term) & shared or (len(term) >= 3 and title_support == 2 and other_context)):
+                    continue
                 independent = left_counts[term] > 1 and right_counts[term] > 1
                 if len(term) >= 2:
                     # Boilerplate can occur in many passages. A term outside both titles needs
                     # corroboration from repeated content, surrounding terms and the vectors.
-                    accepted = title_support == 2 or bool(content_support and (
+                    shared_subject = term in left_signals.subjects and term in right_signals.subjects
+                    accepted = title_support == 2 or (shared_subject and content_support >= 2) or bool(content_support and (
                         (title_support == 1 and other_context and (cosine >= 0.80 or set(term) & common_title_terms))
                         or (independent and other_context >= 2 and cosine >= 0.83)
                     ))
                 else:
                     # A title word can be a homonym. A vector score cannot clear this rule by itself.
-                    accepted = title_support == 2 and bool(other_context)
+                    name = left_signals.mention(term)
+                    identifier = bool(re.search(r"[a-z][A-Z]", name))
+                    named_use = term[0] in left_signals.named_tools & right_signals.named_tools
+                    accepted = named_use or (bool(other_context) and (title_support == 2 or (identifier and content_support)))
                 if accepted:
                     score = 4 * title_support + 2 * content_support + len(term) + min(other_context, 4)
                     score += int(independent) + 2 * cosine
                     options.append((score, term, a, b, similarity))
     for score, term, a, b, similarity in sorted(options, key=lambda option: (option[0], option[1]), reverse=True):
         focus_excerpt = evidence_excerpt(a, term)
-        related_excerpt = evidence_excerpt(b, term)
-        if not focus_excerpt or not related_excerpt:
+        if not focus_excerpt:
+            continue
+        related_excerpt = evidence_excerpt(b, term, {quote_words(focus_excerpt["quote"])})
+        if not related_excerpt:
+            # The best focal sentence may be boilerplate also present in the other source.
+            related_excerpt = evidence_excerpt(b, term)
+            if related_excerpt:
+                focus_excerpt = evidence_excerpt(a, term, {quote_words(related_excerpt["quote"])})
+        if not focus_excerpt or not related_excerpt or quote_words(focus_excerpt["quote"]) == quote_words(related_excerpt["quote"]):
             continue
         if len(term) == 1:
-            focus_context = Signals(focus_excerpt["quote"]).important
-            related_context = Signals(related_excerpt["quote"]).important
-            if not (focus_context & related_context) - set(term):
+            focus_context = Signals(focus_excerpt["quote"])
+            related_context = Signals(related_excerpt["quote"])
+            if not ((focus_context.important & related_context.important) - set(term)
+                    or term[0] in focus_context.named_tools & related_context.named_tools):
                 continue
         names = [focus_excerpt["match"], related_excerpt["match"]]
         names.extend(title.mention(term) for title in (left_title, right_title) if title.contains(term))
         return {
             "topic": min(names, key=lambda name: (len(name), name.casefold(), name)), "rank": score,
             "similarity": round(similarity, 3) if similarity is not None else None,
+            "shared_detail": shared_detail(focus_excerpt, related_excerpt, term),
             "evidence": {"focus": focus_excerpt, "related": related_excerpt},
         }
     return None
 
 
-@router.get("/sources/{id}/graph")
-def graph(id: UUID, user: User, db: DB):
+def supported_topics(db, owner, focus_id, edges):
+    """Check selected quotes against the real adjacent chunks, including unsampled ones."""
+    if not edges:
+        return []
+    targets = {(sid, edge["evidence"][side]["ordinal"]) for edge in edges
+               for side, sid in (("focus", focus_id), ("related", edge["source"]["id"]))}
+    complete = neighboring_statements(db, owner, targets)
+    supported = []
+    for edge in edges:
+        for side, sid in (("focus", focus_id), ("related", edge["source"]["id"])):
+            excerpt = edge["evidence"][side]
+            quote = excerpt["quote"]
+            parts = [part for part in complete[sid][excerpt["ordinal"]] if quote in part]
+            if len(parts) != 1 or len(parts[0]) > 700 or parts[0].count(quote) != 1:
+                break
+            if parts[0] != quote:
+                prefix, _, suffix = parts[0].partition(quote)
+                excerpt.update(quote=parts[0], before=prefix + excerpt["before"], after=excerpt["after"] + suffix,
+                               leading_cut=False, trailing_cut=False, aspect=None, detail=None)
+        else:
+            pair = edge["evidence"]
+            if quote_words(pair["focus"]["quote"]) != quote_words(pair["related"]["quote"]):
+                supported.append(edge)
+                if len(supported) == MAX_NEIGHBORS:
+                    break
+    return supported
+
+
+@router.get("/sources/{id}/graph/topics")
+def shared_topics(id: UUID, user: User, db: DB):
     source = db.execute("""SELECT s.id,s.title,s.kind,count(c.ordinal) AS passages,
         count(*) FILTER (WHERE c.embedding IS NOT NULL AND c.embedding_version=%s) AS indexed
         FROM sources s LEFT JOIN source_chunks c ON (c.owner,c.source_id)=(s.owner,s.id)
@@ -274,6 +375,75 @@ def graph(id: UUID, user: User, db: DB):
             edges.append(edge)
     edges.sort(key=lambda edge: (-edge["rank"], str(edge["source"]["id"])))
     return {
-        "source": source, "connections": edges[:MAX_NEIGHBORS],
+        "source": source, "connections": supported_topics(db, user, id, edges),
         "indexing": bool(os.getenv("QWEN_EMBEDDINGS_URL") and source["indexed"] < source["passages"]),
     }
+
+
+@router.get("/sources/{id}/graph")
+def graph(id: UUID, user: User, db: DB):
+    source = db.execute("""SELECT s.id,s.title,s.kind,count(c.ordinal) AS passages,
+        count(c.embedding) FILTER (WHERE c.embedding_version=%s) AS indexed
+        FROM sources s LEFT JOIN source_chunks c ON (c.owner,c.source_id)=(s.owner,s.id)
+        WHERE s.owner=%s AND s.id=%s GROUP BY s.owner,s.id""", (VERSION, user, id)).fetchone()
+    if not source:
+        raise HTTPException(404, "This source could not be found.")
+    pending = db.execute("SELECT 1 FROM import_jobs WHERE owner=%s AND design_backfill LIMIT 1", (user,)).fetchone()
+    # Select a witness only when the source makes one unambiguous choice for this facet.
+    # Bound output after verifying both sides, so popular mentions cannot crowd out a real comparison.
+    rows = db.execute("""WITH focus AS (
+        SELECT topic,facet,min(choice) AS choice FROM design_facts WHERE owner=%s AND source_id=%s
+        GROUP BY topic,facet HAVING min(choice)=max(choice)
+    ), paired AS (
+        SELECT p.source_id,p.topic,p.facet,f.choice AS left_choice,min(p.choice) AS right_choice
+        FROM focus f JOIN design_facts p USING(topic,facet) WHERE p.owner=%s AND p.source_id<>%s
+        GROUP BY p.source_id,p.topic,p.facet,f.choice HAVING min(p.choice)=max(p.choice)
+    ), subjects AS (
+        SELECT source_id,topic,count(*) FILTER (WHERE left_choice<>right_choice) AS differences,
+            count(*) AS dimensions FROM paired GROUP BY source_id,topic HAVING bool_or(left_choice<>right_choice)
+    ), ranked AS (
+        SELECT *,row_number() OVER (PARTITION BY source_id ORDER BY differences DESC,dimensions DESC,topic) AS pos
+        FROM subjects
+    ), peers AS (
+        SELECT source_id FROM ranked WHERE pos=1 ORDER BY differences DESC,dimensions DESC,source_id LIMIT %s
+    ) SELECT s.id,s.title,s.kind,p.topic,p.facet,p.left_choice<>p.right_choice AS differs,r.differences,r.dimensions,
+        a.detail AS left_detail,a.ordinal AS left_ordinal,a.quote_start AS left_start,a.quote_end AS left_end,
+        b.detail AS right_detail,b.ordinal AS right_ordinal,b.quote_start AS right_start,b.quote_end AS right_end,
+        ca.passage AS left_context,ca.page AS left_page,ca.start_offset AS left_base,
+        cb.passage AS right_context,cb.page AS right_page,cb.start_offset AS right_base
+        FROM peers JOIN sources s ON s.owner=%s AND s.id=peers.source_id
+        JOIN ranked r ON r.source_id=s.id AND r.pos<=4 JOIN paired p ON (p.source_id,p.topic)=(r.source_id,r.topic)
+        CROSS JOIN LATERAL (SELECT * FROM design_facts WHERE owner=s.owner AND source_id=%s
+            AND topic=p.topic AND facet=p.facet ORDER BY quote_end-quote_start,ordinal,quote_start LIMIT 1) a
+        CROSS JOIN LATERAL (SELECT * FROM design_facts WHERE owner=s.owner AND source_id=s.id
+            AND topic=p.topic AND facet=p.facet ORDER BY quote_end-quote_start,ordinal,quote_start LIMIT 1) b
+        JOIN source_chunks ca ON (ca.owner,ca.source_id,ca.ordinal)=(a.owner,a.source_id,a.ordinal)
+        JOIN source_chunks cb ON (cb.owner,cb.source_id,cb.ordinal)=(b.owner,b.source_id,b.ordinal)
+        ORDER BY r.differences DESC,r.dimensions DESC,s.id,r.pos,
+            (p.left_choice<>p.right_choice) DESC,
+            CASE p.facet WHEN 'Storage structure' THEN 1 WHEN 'Access pattern' THEN 2 WHEN 'TTL' THEN 3
+                WHEN 'Role' THEN 4 ELSE 5 END,p.facet""",
+        (user, id, user, id, MAX_NEIGHBORS, user, id)).fetchall()
+
+    def evidence(row, side):
+        base, start, end, passage = (row[f"{side}_{key}"] for key in ("base", "start", "end", "context"))
+        return {"ordinal": row[f"{side}_ordinal"], "page": row[f"{side}_page"],
+                "quote_start": start, "quote_end": end, "start_offset": base, "quote": passage[start-base:end-base],
+                "detail": row[f"{side}_detail"], "context": passage}
+
+    edges = {}
+    subjects = {}
+    for row in rows:
+        peer, topic = row["id"], row["topic"]
+        pair = {"focus": evidence(row, "left"), "related": evidence(row, "right")}
+        if peer not in edges:
+            edges[peer] = {"source": {key: row[key] for key in ("id", "title", "kind")},
+                           "topic": topic, "evidence": pair, "comparisons": []}
+        if (peer, topic) not in subjects:
+            subject = {"topic": topic, "evidence": pair, "points": []}
+            edges[peer]["comparisons"].append(subject)
+            subjects[peer, topic] = subject
+        points = subjects[peer, topic]["points"]
+        if len(points) < 6:
+            points.append({"facet": row["facet"], "differs": row["differs"], "evidence": pair})
+    return {"source": source, "connections": list(edges.values()), "indexing": bool(pending)}

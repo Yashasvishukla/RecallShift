@@ -15,6 +15,7 @@ import { Login, Settings } from "./account";
 import { Capture, Library, Source } from "./notes";
 import { ReadingQueue, ReadSource } from "./reading";
 import { Calendar } from "./calendar";
+import { KnowledgeComparison } from "./knowledge-comparison";
 import { SourceGraph } from "./source-graph";
 import { ConnectionDetail, Connections, ProposeConnection } from "./connections";
 
@@ -118,6 +119,7 @@ function Private({ path, focus, day }: { path: string; focus?: string; day?: str
   if (path.startsWith("/connections/")) return <ConnectionDetail id={path.split("/")[2]} me={me} />;
   if (path.startsWith("/sources/"))
     return <Source id={path.split("/")[2]} me={me} />;
+  if (path === "/revision/compare") return <KnowledgeComparison me={me} focus={focus} />;
   if (path.startsWith("/revision/read/")) return <ReadSource id={path.split("/")[3]} me={me} />;
   if (path === "/revision/history" || path.endsWith("/results"))
     return <History id={path.split("/")[3]} me={me} />;

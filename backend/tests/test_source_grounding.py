@@ -129,15 +129,17 @@ def test_hybrid_search_returns_a_paraphrase_and_keeps_keyword_fallback(monkeypat
 
 def test_grok_checkpoint_citations_and_human_admission(monkeypatch):
     client, _, _ = learner()
+    monkeypatch.setenv("LLM_PROVIDER", "xai")
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("GROK_MODEL", "test-model")
     ai(client, True)
     path, _ = capture(client, generate=True)
     process(2)
     calls = []
-    monkeypatch.setattr(import_worker, "grok_model", lambda: ("test-model", "test-key"))
 
-    def provider(inputs, model, _secret):
+    def provider(inputs, config):
         calls.append(inputs)
-        return {"model": model, "pipeline": PIPELINE, "proposals": {"questions": [
+        return {"model": config.model, "pipeline": PIPELINE, "proposals": {"questions": [
             Proposal(ordinal=0, prompt=QUESTION, quote=PASSAGE).model_dump(),
             Proposal(ordinal=0, prompt="An unsupported question", quote="Invented evidence").model_dump(),
             Proposal(ordinal=99, prompt="An unavailable passage", quote=PASSAGE).model_dump(),
@@ -182,6 +184,9 @@ def test_grok_checkpoint_citations_and_human_admission(monkeypatch):
 
 
 def test_revoked_generation_can_be_replaced_with_manual_candidates(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "xai")
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("GROK_MODEL", "test-model")
     client, _, _ = learner()
     data = {"id": str(uuid4()), "kind": "text", "title": "No consent", "passage": PASSAGE, "generate": True}
     assert client.post("/sources", json=data).status_code == 422
@@ -194,7 +199,7 @@ def test_revoked_generation_can_be_replaced_with_manual_candidates(monkeypatch):
     def blocked(*_):
         pytest.fail("Previously revoked consent must not call Grok")
 
-    monkeypatch.setattr(import_worker, "grok_model", blocked)
+    monkeypatch.setattr(import_worker, "propose", blocked)
     process(1)
     source = client.get(path).json()
     assert source["job"]["status"] == "ready" and source["candidates"] == []
@@ -313,7 +318,7 @@ def test_capture_schedules_local_contexts_once_and_handles_two_products_in_one_c
     assert [r["product"] for r in rows] == ["WhatsApp", "Slack"]
     assert all("Slack" not in r["quote"] or "WhatsApp" not in r["quote"] for r in rows)
     edges = client.get("/connections?decision=approved").json()["items"]
-    assert [r["matched_terms"] for r in edges] == [["WebSocket"]]
+    assert not edges  # Two delivery examples alone do not establish a different design choice.
     assert client.get("/revision/plan").json()["due_count"] == 4
 
     path, _ = capture(client, title="Orders", passage="Acme uses Kafka to replay order events.", schedule_contexts=True)

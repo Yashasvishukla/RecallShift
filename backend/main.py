@@ -12,10 +12,12 @@ from fsrs import Card, Rating
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import calendar, candidates, connections, contexts, imports, planning, progress, reading, retrieval, revision, source_graph
+from . import calendar, candidates, connections, contexts, imports, knowledge_comparison, planning, progress, reading, retrieval, revision, source_graph
 from .auth import DB, User, router
 from .candidates import Decision
-from .extraction import GrokUnavailable, grok_model, reserve_generation
+from .extraction import reserve_generation
+from .llm import ModelUnavailable
+from .provider_settings import configuration_issue, formatter_settings, provider_message
 from .imports import Note, PDFImport, TextImport, URLImport, enqueue, job_status, read_source
 from .parsing import chunks, store_chunks
 
@@ -28,6 +30,7 @@ app.include_router(connections.router)
 app.include_router(contexts.router)
 app.include_router(imports.router)
 app.include_router(reading.router)
+app.include_router(knowledge_comparison.router)
 app.include_router(source_graph.router)
 app.include_router(calendar.router)
 scheduler = planning.scheduler
@@ -113,7 +116,7 @@ def source(id: UUID, user: User, db: DB):
     row["chunks"] = db.execute("""SELECT ordinal,page,start_offset,end_offset,passage FROM source_chunks
         WHERE owner=%s AND source_id=%s ORDER BY ordinal""", (user, id)).fetchall()
     reading_row = reading.read_source(db, user, id)
-    row["digest"] = reading.digest_response(reading_row, reading.source_highlights(db, user, reading_row, row["chunks"]))
+    row["digest"] = reading.source_digest(db, user, reading_row, row["chunks"])
     if row["kind"] != "note":
         row["candidates"] = candidates.candidate_list(db, (user, id))
     return row
@@ -191,12 +194,11 @@ def practice_content(item, queue_entry, edge, endpoints):
     if edge and edge["kind"] in ("shared_technology", "related_to"):
         first, second = endpoints if not queue_entry.get("scenario") else reversed(endpoints)
         contexts = [{key: e[key] for key in ("title", "prompt")} for e in (first, second)]
-        if edge["kind"] == "shared_technology":
-            tech = " and ".join(edge["matched_terms"])
-            prompt = (f"Compare {tech} in these two contexts. For each, explain the mechanism, "
-                      "the stated reason and any operating constraint. Which details differ?")
+        if edge["differences"]:
+            choice = edge["differences"][0]
+            prompt = f'How does {choice["facet"].lower()} differ for {choice["topic"]} in these two readings?'
         else:
-            prompt = "What do these two concepts have in common? Give one difference that matters."
+            prompt = "Recall what each passage says about " + ", ".join(edge["matched_terms"]) + "."
         reference = "\n\n".join(f'{e["title"]}\n{e["quote"]}' for e in (first, second))
         return prompt, reference, contexts
     if queue_entry.get("mode") != "apply":
@@ -215,14 +217,15 @@ def review_points(reference, edge, endpoints, entry):
     return contexts.answer_points(reference)
 
 
-def ai_preferences(db, user):
-    return db.execute("""SELECT ai_processing AND brief_provider='xai' AS ai_processing,ai_consent_version
-        FROM learners WHERE id=%s""", (user,)).fetchone()
+def ai_preferences(db, user, config):
+    return db.execute("""SELECT ai_processing AND brief_provider=%s AS ai_processing,ai_consent_version
+        FROM learners WHERE id=%s""", (config.provider, user)).fetchone()
 
 
 @app.get("/sessions/{id}")
 def session(id: UUID, user: User, db: DB):
     row = load_session(user, id, db)
+    config = formatter_settings()
     result = {k: row[k] for k in ("id", "status", "cursor", "version", "answer", "missed", "saved_at")}
     result.update(total=len(row["queue"]), question=None, revealed=bool(row["revealed_at"]))
     if row["status"] != "complete":
@@ -245,8 +248,8 @@ def session(id: UUID, user: User, db: DB):
                         reason=item.get("reason"), contexts=contexts,
                         evidence=endpoints if result["revealed"] else [],
                         points=review_points(reference, edge, endpoints, item) if result["revealed"] else [],
-                        can_load_examples=(result["revealed"] and all(grok_model())
-                                           and ai_preferences(db, user)["ai_processing"]))
+                        can_load_examples=(result["revealed"] and not configuration_issue(config)
+                                           and ai_preferences(db, user, config)["ai_processing"]))
         result["question"] = question
     return result
 
@@ -256,6 +259,8 @@ def practice_edge(db, user, connection_id):
         return None, []
     edge = db.execute("""SELECT kind,comparison,matched_terms,left_id,right_id FROM connections
         WHERE owner=%s AND id=%s""", (user, connection_id)).fetchone()
+    if edge["kind"] in ("shared_technology", "related_to"):
+        edge["differences"] = connections.cited_differences(db, user, edge["left_id"], edge["right_id"])
     return edge, connections.evidence(db, user, edge["left_id"], edge["right_id"])
 
 
@@ -273,12 +278,12 @@ def require_revealed_session(row, data):
 @app.post("/sessions/{id}/revision-examples")
 def revision_examples(id: UUID, data: Change, user: User, db: DB):
     require_revealed_session(load_session(user, id, db), data)
-    settings = ai_preferences(db, user)
+    config = formatter_settings()
+    settings = ai_preferences(db, user, config)
     if not settings["ai_processing"]:
-        raise HTTPException(403, "Enable Grok in Settings to request revision examples.")
-    model, secret = grok_model()
-    if not model or not secret:
-        raise HTTPException(503, "Grok is unavailable. You can continue with the reference answer.")
+        raise HTTPException(403, f"Enable {config.name} in Settings to request revision examples.")
+    if issue := configuration_issue(config):
+        raise HTTPException(503, provider_message(config, issue))
     question = session(id, user, db)["question"]
     if not question or not question["reference"]:
         conflict()
@@ -287,20 +292,20 @@ def revision_examples(id: UUID, data: Change, user: User, db: DB):
     if not excerpts:
         return {"entries": []}
     require_revealed_session(load_session(user, id, db), data)
-    if ai_preferences(db, user) != settings:
-        conflict("Grok permission changed. Reload the saved session to continue.")
+    if ai_preferences(db, user, config) != settings:
+        conflict("AI permission changed. Reload the saved session to continue.")
     if reserve_generation(db, user) is None:
-        raise HTTPException(429, "Today's Grok allowance is used. You can continue with the reference answer.")
+        raise HTTPException(429, "Today's AI allowance is used. You can continue with the reference answer.")
     # Commit the allowance before contacting the provider and release DB locks.
     db.commit()
     try:
-        entries = revision.select_examples(prompt, reference, excerpts, model, secret)
-    except GrokUnavailable:
-        raise HTTPException(502, "Grok could not load examples. You can continue with the reference answer.") from None
+        entries = revision.select_examples(prompt, reference, excerpts, config)
+    except ModelUnavailable as error:
+        raise HTTPException(502, provider_message(config, error.reason)) from None
     db.execute("SELECT set_config('app.owner',%s,true)", (str(user),))
     require_revealed_session(load_session(user, id, db), data)
-    if ai_preferences(db, user) != settings:
-        conflict("Grok permission changed. Reload the saved session to continue.")
+    if ai_preferences(db, user, config) != settings:
+        conflict("AI permission changed. Reload the saved session to continue.")
     return {"entries": entries}
 
 

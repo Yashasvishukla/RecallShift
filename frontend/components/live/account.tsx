@@ -144,7 +144,7 @@ export function Settings({ me, onboard, onSaved }: {
   const [saved, setSaved] = useState(false);
   const [connection, setConnection] = useState<{ ok: boolean; message: string } | null>(null);
   const check = useAction();
-  const provider = me.formatter_provider === "groq" ? "Groq" : "xAI";
+  const provider = me.formatter_name;
   return (
     <>
       <Title
@@ -205,7 +205,8 @@ export function Settings({ me, onboard, onSaved }: {
             <input type="checkbox" name="ai-processing" defaultChecked={me.ai_processing && me.brief_provider === me.formatter_provider} />
             Format revision notes with {provider}
           </label>
-          <small>Allow RecallShift to send selected excerpts to {provider} when you open a digest or revision brief.</small>
+          <small>Opening a digest or revision sends selected excerpts to {provider}. Requested comparisons send the selected readings.
+            {me.formatter_provider === "openrouter" && " OpenRouter routes this text to the model’s hosting provider."}</small>
           <Button disabled={busy}>
             {onboard ? "Continue" : "Save preferences"}
           </Button>
@@ -214,7 +215,8 @@ export function Settings({ me, onboard, onSaved }: {
         </form>
       </Panel>
       {!onboard && <Panel title={provider + " connection"}>
-        <p>Check the {provider} credential and model configured on the server.</p>
+        <p>Configured model <code>{me.formatter_model || "Not set"}</code></p>
+        <p>Check the key and model listing without sending saved text.</p>
         <Button type="button" variant="secondary" disabled={check.busy} onClick={() => void check.run(async () => {
           setConnection(await api<{ ok: boolean; message: string }>("/reading/formatter-status", "GET", undefined, me.id));
         })}>{check.busy ? "Checking…" : "Check " + provider + " connection"}</Button>

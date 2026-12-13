@@ -174,13 +174,13 @@ def test_shared_stack_schedules_source_backed_transfer_after_recall(monkeypatch)
     client, _, _ = learner()
     other, _, _ = learner()
     owner = client.get("/me").json()["id"]
-    left = concept(client, "Cache misses", "Redis holds hot keys while Postgres stores durable product records.")
+    left = concept(client, "Cache misses", "Redis caches hot keys while Postgres stores durable product records.")
     right = concept(client, "Event ingestion", "Redis buffers incoming events and PostgreSQL keeps the final batch.")
     concept(other, "Different learner", "Redis tracks session expiration and PostgreSQL stores accounts.")
 
     edges = client.get("/connections?decision=approved").json()["items"]
     assert len(edges) == 1 and edges[0]["kind"] == "shared_technology"
-    assert edges[0]["matched_terms"] == ["PostgreSQL", "Redis"]
+    assert edges[0]["matched_terms"] == ["Redis"]
     edge = edges[0]["id"]
     assert client.get(f"/connections?decision=approved&concept={right}").json()["items"] == edges
     assert other.get(f"/connections/{edge}").status_code == 404
@@ -204,7 +204,7 @@ def test_shared_stack_schedules_source_backed_transfer_after_recall(monkeypatch)
     item_id = transfer[0]["id"]
     path = session(client)
     question = client.get(path).json()["question"]
-    assert "PostgreSQL and Redis" in question["prompt"] and question["reference"] is None
+    assert "role differ for Redis" in question["prompt"] and question["reference"] is None
     assert not question["evidence"] and "hot keys" not in question["prompt"]
     shown = change(client, path, "miss")
     assert "hot keys" in shown["question"]["reference"] and "final batch" in shown["question"]["reference"]

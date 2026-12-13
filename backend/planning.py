@@ -170,7 +170,7 @@ def describe(row, now):
     elif kind == "shared_technology":
         reason = "Same technology in two contexts"
     elif kind == "related_to":
-        reason = "Compare related concepts"
+        reason = "Review related concepts"
     elif row["connection_id"]:
         reason = "Scheduled connection" if row["revision"] else "First connection practice"
     elif short_follow_up(row):
