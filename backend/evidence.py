@@ -4,23 +4,36 @@ import re
 from collections import defaultdict
 
 # A single newline may be a wrapped PDF line. Keep it with its sentence.
-BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n[ \t\r]*\n+")
+LIST_MARKER = re.compile(r"(?:[-*•‣–]|\d{1,3}[.)])[ \t]+")
+BREAK = re.compile(r"(?<=[.!?])\s+|(?<=[。！？])|\n[ \t\r]*\n+|\n[ \t]*(?=" + LIST_MARKER.pattern + ")")
 QUALIFIER = re.compile(
     r"(?:but|however|except|unless|instead|only|provided|otherwise|in fact|in contrast|"
     r"this (?:only|does|is|applies|requires)|that (?:only|does|is|applies)|"
     r"(?:(?:this|that|the) (?:proposal|design|approach|choice|setting|option|claim|assumption)|this|that|it) "
     r"(?:was|were|has been|had been|is (?:no longer|only|not|false|incorrect)|failed|applies only)|"
     r"not|never in|correction|actually|in production|in practice|in reality|in tests?|for tests? only|"
-    r"in (?:testing|staging|development)|on the other hand|with the exception of)\b", re.I)
+    r"in (?:testing|staging|development)|on the other hand|with the exception of|"
+    r"(?:that|this|it) (?:never|failed|changed|stopped)|(?:we|they) (?:later )?(?:rejected|abandoned|replaced|stopped|"
+    r"chose against|decided against|ruled out|retracted|withdrew)|"
+    r"(?:the )?(?:claim|statement|description) (?:above )?(?:is|was) (?:wrong|false|incorrect))\b", re.I)
 ABBREVIATION = re.compile(r"\b(?:e\.g|i\.e|etc|vs|fig|no|mr|dr)\.$", re.I)
+SCOPE_HEADING = re.compile(
+    r"(?:^|\n)[ \t#]*(?:(?:rejected|proposed|hypothetical|obsolete|deprecated|former|abandoned|test.only|staging|"
+    r"alternative|example|prototype|previous|legacy|future) (?:design|implementation|architecture|approach|plan|setup|configuration)"
+    r"|examples?|proposals?|alternatives?|staging(?: only)?|testing|rejected|hypothetical|previously|for example)"
+    r"[ \t]*[:.]?\s*$", re.I)
 
 
 def statement_spans(text):
     """Keep original offsets even when identical sentences occur more than once."""
     start = 0
     for boundary in BREAK.finditer(text):
+        # A numbered list marker isn't a complete sentence. Keep a qualifying
+        # bullet attached even when the author put it on its own line.
+        marker = LIST_MARKER.match(text, boundary.end())
         if (ABBREVIATION.search(text, max(start, boundary.start()-12), boundary.start())
-                or QUALIFIER.match(text, boundary.end())):
+                or LIST_MARKER.fullmatch(text, start, boundary.end())
+                or QUALIFIER.match(text, marker.end() if marker else boundary.end())):
             continue
         if text[start:boundary.start()].strip():
             yield start, boundary.start()
@@ -30,8 +43,13 @@ def statement_spans(text):
 
 
 def unsafe_boundary(left, right):
-    if QUALIFIER.match(right.lstrip()) or ABBREVIATION.search(left.rstrip()):
+    right = right.lstrip()
+    marker = LIST_MARKER.match(right)
+    if (QUALIFIER.match(right, marker.end() if marker else 0)
+            or ABBREVIATION.search(left.rstrip()) or SCOPE_HEADING.search(left)):
         return True
+    if marker and left.endswith("\n") and LIST_MARKER.match(left.rstrip().split("\n")[-1].lstrip()):
+        return False
     return (not left.rstrip().endswith((".", "!", "?", "。", "！", "？", "…"))
             and not re.search(r"\n\s*\n\s*$", left))
 

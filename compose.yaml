@@ -80,6 +80,19 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  hourly:
+    <<: *backend
+    command: ["python", "-m", "backend.hourly"]
+    environment:
+      WORKER_DATABASE_URL: dbname=recallshift
+      PGHOST: db
+      PGUSER: recallshift_worker
+      PGPASSWORD: ${WORKER_DB_PASSWORD:?Copy .env.example to .env}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   embeddings:
     extends:
       file: compose.semantic.yaml

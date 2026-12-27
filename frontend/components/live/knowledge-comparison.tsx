@@ -6,10 +6,13 @@ import { ArrowLeft, ArrowUpRight, Columns2 } from "lucide-react";
 import { Action } from "../common";
 import { Button } from "../ui/button";
 import { api, Me, useAction, useResource, Waiting } from "./client";
+import { ComparisonPoints, type Point } from "./comparison-points";
 import { PageHeading, SourceLabel, sourceKinds } from "./reading";
+import { AutomaticComparison } from "./paired-use";
 
 type Reading = SourceLabel & { studied_today: boolean };
-type Readings = { sources: Reading[]; max_sources: number };
+type Readings = { sources: Reading[]; max_sources: number; max_local_sources: number };
+type Summary = { sources: Reading[]; points: Point[] };
 type Citation = { ordinal: number; page: number | null; quote: string };
 type Cell = {
   source: number;
@@ -29,12 +32,13 @@ const scopeLabels = {
   documented: "Documented behavior", unspecified: "Scope unclear",
 };
 
-function DesignComparison({ result }: { result: Result }) {
-  const [practice, setPractice] = useState(false);
+function DesignComparison({ result, practice, setPractice }: {
+  result: Result; practice: boolean; setPractice: (value: boolean) => void;
+}) {
   const [shown, setShown] = useState<string[]>([]);
   if (!result.rows.length) return <section className="reading-card" aria-label="Comparison results">
-    <h2>No supported design contrast found</h2>
-    <p>Choose readings that describe how at least two designs solve the same problem.</p>
+    <h2>No additional comparison passed review</h2>
+    <p>The review looks for readings that explain how they solve the same problem.</p>
   </section>;
   return <section className="reading-card design-results" aria-labelledby="design-results-title">
     <h2 id="design-results-title">Side-by-side comparison</h2>
@@ -99,18 +103,28 @@ function DesignComparison({ result }: { result: Result }) {
 }
 
 function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; focus?: string }) {
-  const { sources, max_sources: limit } = readings;
+  const { sources, max_local_sources: limit, max_sources: reviewLimit } = readings;
   const today = sources.filter((source) => source.studied_today);
   const [selected, setSelected] = useState(() => {
     const focal = sources.find((source) => source.id === focus);
     return [...new Set([...(focal ? [focal.id] : []), ...today.map((source) => source.id)])].slice(0, limit);
   });
   const [filter, setFilter] = useState("");
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [editing, setEditing] = useState(true);
+  const [practice, setPractice] = useState(false);
   const [result, setResult] = useState<Result | null>(null);
   const { busy, run, error } = useAction();
+  const review = useAction();
   const enabled = me.ai_processing && me.brief_provider === me.formatter_provider;
   const provider = me.formatter_name;
   const visible = sources.filter((source) => source.title.toLowerCase().includes(filter.trim().toLowerCase()));
+  function resetResults() {
+    setEditing(true);
+    setSummary(null);
+    setResult(null);
+    setPractice(false);
+  }
 
   if (sources.length < 2) return <section className="reading-empty">
     <h2>Add two readings to compare</h2>
@@ -119,12 +133,13 @@ function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; f
   </section>;
 
   return <>
-    <form className="reading-card design-picker" onSubmit={(event) => {
+    <form className="reading-card design-picker" hidden={!editing} onSubmit={(event) => {
       event.preventDefault();
-      if (!enabled || selected.length < 2) return;
+      if (review.busy || selected.length < 2) return;
       void run(async () => {
-        setResult(null);
-        setResult(await api<Result>("/reading/comparison", "POST", { source_ids: selected }, me.id));
+        resetResults();
+        setSummary(await api<Summary>("/reading/comparison/summary", "POST", { source_ids: selected }, me.id));
+        setEditing(false);
       });
     }}>
       <div className="design-picker-heading">
@@ -134,7 +149,7 @@ function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; f
       {today.length > limit && <p>There are {today.length} readings from today. Compare up to {limit} at a time.</p>}
       <label htmlFor="design-reading-filter">Find a reading</label>
       <input id="design-reading-filter" type="search" value={filter} onChange={(event) => setFilter(event.target.value)} />
-      <fieldset className="design-reading-list" disabled={busy}>
+      <fieldset className="design-reading-list" disabled={busy || review.busy}>
         <legend className="sr-only">Select at least two readings</legend>
         {visible.length ? visible.map((source) => {
           const checked = selected.includes(source.id);
@@ -142,7 +157,7 @@ function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; f
             <input type="checkbox" checked={checked} disabled={!checked && selected.length >= limit}
               onChange={() => {
                 setSelected(checked ? selected.filter((id) => id !== source.id) : [...selected, source.id]);
-                setResult(null);
+                resetResults();
               }} />
             <span>{source.title}
               <small>{sourceKinds[source.kind]}{source.studied_today && " · Added or reviewed today"}</small>
@@ -151,26 +166,61 @@ function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; f
         }) : <p>No matching readings.</p>}
       </fieldset>
       <div className="reading-actions">
-        <Button type="submit" disabled={busy || !enabled || selected.length < 2}>
+        <Button type="submit" disabled={busy || review.busy || selected.length < 2}>
           <Columns2 size={17} aria-hidden /> Compare selected readings
         </Button>
-        {enabled ? <p className="design-comparison-note">Sends the selected readings’ text to {provider}.</p>
-          : <Link className="evidence-link" href="/settings#formatter">Enable {provider} in Settings</Link>}
+        <p className="design-comparison-note">Uses saved passages locally.</p>
+        {selected.length > 0 && <button className="text-action" type="button" disabled={busy || review.busy}
+          onClick={() => { setSelected([]); resetResults(); }}>Clear selection</button>}
       </div>
-      {busy && <p role="status">Reading the selected sources and checking the evidence. Long readings may take a few minutes.</p>}
+      {busy && <p role="status">Checking saved choices…</p>}
       {error}
     </form>
-    {enabled && result && <DesignComparison result={result} />}
+    {summary && !practice && <section className="reading-card design-results" aria-label="Comparison summary">
+      <div className="design-picker-heading">
+        <h2>Across {summary.sources.length} readings</h2>
+        <button className="text-action" type="button" disabled={review.busy}
+          aria-expanded={editing} onClick={() => setEditing(!editing)}>
+          {editing ? "Hide selection" : "Change readings"}
+        </button>
+      </div>
+      {summary.points.length ? <ComparisonPoints {...summary} showTopic />
+        : <p>No matching design details found. A point needs a clear choice in at least two readings.</p>}
+      {!result && <div className="reading-actions comparison-practice">
+        {selected.length > reviewLimit ? <p className="design-comparison-note">
+          For an additional review of reasons and trade-offs, select up to {reviewLimit} readings.</p>
+          : enabled ? <>
+            <Button variant="secondary" disabled={review.busy} onClick={() => void review.run(async () => {
+              setResult(await api<Result>("/reading/comparison", "POST", { source_ids: selected }, me.id));
+            })}>Compare with {provider}</Button>
+            <p className="design-comparison-note">Sends the selected text to {provider} for a review of reasons and trade-offs.</p>
+          </> : <Link className="evidence-link" href="/settings#formatter">Enable {provider} for an additional review</Link>}
+      </div>}
+      {review.busy && <p role="status">Checking the evidence. Long readings may take a few minutes.</p>}
+      {review.error}
+    </section>}
+    {enabled && result && <DesignComparison result={result} practice={practice} setPractice={setPractice} />}
   </>;
 }
 
-export function KnowledgeComparison({ me, focus }: { me: Me; focus?: string }) {
+function ManualComparison({ me, focus }: { me: Me; focus?: string }) {
   const { value, ...state } = useResource<Readings>("/reading/comparison/sources", me.id);
+  return value ? <ComparisonForm key={focus ?? "today"} me={me} readings={value} focus={focus} /> : <Waiting {...state} />;
+}
+
+export function KnowledgeComparison({ me, focus }: { me: Me; focus?: string }) {
+  const [manual, setManual] = useState(false);
   return <>
-    <Link className="reading-back" href="/revision"><ArrowLeft size={16} aria-hidden /> Revision</Link>
+    <Link className="reading-back" href="/insights"><ArrowLeft size={16} aria-hidden /> Comparison inbox</Link>
     <PageHeading title="Compare designs">
-      See how your readings solve the same design problems and when each approach fits.
+      See how two readings use the same technology. Open either passage to check its wording.
     </PageHeading>
-    {value ? <ComparisonForm key={focus ?? "today"} me={me} readings={value} focus={focus} /> : <Waiting {...state} />}
+    {!manual && <AutomaticComparison key={focus ?? "library"} me={me} focus={focus} />}
+    <div className="reading-actions manual-comparison">
+      <button type="button" className="text-action" aria-expanded={manual} onClick={() => setManual(!manual)}>
+        {manual ? "Back to automatic comparison" : "Choose readings manually"}
+      </button>
+    </div>
+    {manual && <ManualComparison me={me} focus={focus} />}
   </>;
 }

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { AudioLines, BookOpen, CalendarDays, Layers3, Network, Plus, Settings } from "lucide-react";
+import { ComparisonBell } from "./insights";
 
 const destinations = [
   { path: "/knowledge", label: "Library", icon: BookOpen },
@@ -30,6 +31,7 @@ export function LiveShell({ children }: { children: React.ReactNode }) {
   }, [auth, path, router]);
 
   const current = path.startsWith("/sources/") || path === "/knowledge" ? "/knowledge"
+    : path === "/revision/compare" ? "/insights"
     : path.startsWith("/revision") || path === "/dashboard" ? "/revision"
     : path === "/graph" || path === "/calendar" ? path : "";
   return <div className={"live-shell" + (auth ? " live-auth" : "")}>
@@ -43,10 +45,11 @@ export function LiveShell({ children }: { children: React.ReactNode }) {
               aria-current={path === current ? "page" : undefined}><Icon size={18} aria-hidden />{label}</Link>)}
           </nav>
           <div className="live-tools">
+            <ComparisonBell current={path === "/insights" || path === "/revision/compare"} />
             <Link className="live-settings" href="/settings" aria-label="Settings" aria-current={path === "/settings" ? "page" : undefined}>
               <Settings size={20} aria-hidden />
             </Link>
-            <Link className="live-add" href="/knowledge/new" aria-current={path === "/knowledge/new" ? "page" : undefined}>
+            <Link className="live-add" href="/knowledge/new" aria-label="Add source" aria-current={path === "/knowledge/new" ? "page" : undefined}>
               <Plus size={18} aria-hidden /><span>Add source</span>
             </Link>
           </div>

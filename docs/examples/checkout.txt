@@ -1,0 +1,5 @@
+During peak traffic, checkout uses Apache Kafka to buffer order events because inventory workers drain them slowly.
+
+We use one Kafka topic per tenant. Kafka partitions events by order_id. This keeps events for an order on the same partition.
+
+Workers retry only if the payment operation is idempotent. A failed inventory check must leave the order pending.

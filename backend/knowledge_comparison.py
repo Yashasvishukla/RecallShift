@@ -1,9 +1,15 @@
 """Compare architectural decisions in saved readings with passage-level evidence."""
 
+import hashlib
+import json
 import logging
+import math
 import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic, sleep
 from typing import Literal
 from uuid import UUID
 
@@ -11,6 +17,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from .auth import DB, User
+from .comparison_summary import best_pair, comparisons
 from .design_comparisons import ALIASES, INBOUND, OUTBOUND, TRANSPORT, TTL, one_choice, ttl_value
 from .evidence import complete_spans, complete_statements
 from .extraction import reserve_generation
@@ -20,7 +27,82 @@ from .provider_settings import DEFAULT_OPENROUTER_MODEL, configuration_issue, fo
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reading/comparison")
 MAX_SOURCES = 6
+MAX_LOCAL_SOURCES = 15
 BATCH_CHARS = 44_000
+MAX_RETRY_WAIT = 10
+RESUME_SECONDS = 15 * 60
+
+
+@dataclass
+class Progress:
+    batches: dict[int, list] = field(default_factory=dict)
+    rows: list | None = None
+
+
+@dataclass
+class PausedComparison:
+    key: tuple
+    ready: float
+    expires: float
+    stage: str
+    progress: Progress
+
+
+# Only interrupted comparisons are kept. The advisory lock serializes attempts
+# by one learner, while different learners share this bounded process cache.
+_paused: dict[UUID, PausedComparison] = {}
+_pause_lock = Lock()
+
+
+def comparison_key(config, approved, sources, passages, statements):
+    digest = hashlib.sha256()
+    for source in sources:
+        sid = source["id"]
+        data = [str(sid), source["title"], passages[sid], statements[sid]]
+        digest.update(json.dumps(data, ensure_ascii=False).encode())
+    return approved["ai_consent_version"], config.provider, config.model, digest.digest()
+
+
+def rate_limit_error(label, delay):
+    message = f"Comparison paused during {label}. OpenRouter reached a request limit."
+    if delay is None:
+        return HTTPException(429, message + " Wait a minute before retrying the same readings. "
+                             "If the daily limit is used up, wait for it to reset.")
+    wait = f"{delay} seconds" if delay < 120 else f"{math.ceil(delay / 60)} minutes"
+    if delay == 1:
+        wait = "1 second"
+    elif delay >= 3600:
+        hours = math.ceil(delay / 3600)
+        wait = "1 hour" if hours == 1 else f"{hours} hours"
+    return HTTPException(429, message + f" Retry the same readings in {wait}.",
+                         headers={"Retry-After": str(delay)})
+
+
+def resume(user, key):
+    now = monotonic()
+    with _pause_lock:
+        for old in [k for k, entry in _paused.items() if entry.expires <= now]:
+            del _paused[old]
+        entry = _paused.get(user)
+        if entry and entry.key == key and entry.ready > now:
+            raise rate_limit_error(entry.stage, math.ceil(entry.ready - now))
+        _paused.pop(user, None)
+        if entry and entry.key == key:
+            return entry.progress
+    return Progress()
+
+
+def pause(user, key, label, delay, progress):
+    now = monotonic()
+    ready = now + (delay or 0)
+    if ready >= now + RESUME_SECONDS:
+        # Keep only the cooldown when the results would expire before retry.
+        progress = Progress()
+    with _pause_lock:
+        if len(_paused) >= 16:
+            del _paused[next(iter(_paused))]
+        _paused[user] = PausedComparison(key, ready, max(ready, now + RESUME_SECONDS), label, progress)
+
 
 SOURCE_LIST = """SELECT s.id,s.title,s.kind,
     (s.created_at >= local_day.start OR
@@ -39,11 +121,26 @@ SOURCE_LIST = """SELECT s.id,s.title,s.kind,
 @router.get("/sources")
 def comparison_sources(user: User, db: DB):
     return {"sources": db.execute(SOURCE_LIST + " ORDER BY studied_today DESC,s.created_at DESC,s.id", (user,)).fetchall(),
-            "max_sources": MAX_SOURCES}
+            "max_sources": MAX_SOURCES, "max_local_sources": MAX_LOCAL_SOURCES}
+
+
+@router.get("/pair")
+def automatic_comparison(user: User, db: DB, source: UUID | None = None):
+    if source is not None and not db.execute(
+            "SELECT 1 FROM sources WHERE owner=%s AND id=%s", (user, source)).fetchone():
+        raise HTTPException(404, "This source could not be found.")
+    pair = best_pair(db, user, source)
+    indexing = db.execute("SELECT 1 FROM import_jobs WHERE owner=%s AND design_backfill LIMIT 1",
+                          (user,)).fetchone()
+    return {"pair": pair, "indexing": bool(indexing)}
 
 
 class Selection(BaseModel, extra="forbid"):
     source_ids: list[UUID] = Field(min_length=2, max_length=MAX_SOURCES)
+
+
+class LocalSelection(BaseModel, extra="forbid"):
+    source_ids: list[UUID] = Field(min_length=2, max_length=MAX_LOCAL_SOURCES)
 
 
 class Quote(BaseModel, extra="forbid"):
@@ -331,9 +428,7 @@ def consent(db, user):
         WHERE id=%s""", (user,)).fetchone()
 
 
-@router.post("")
-def generate_comparison(selection: Selection, user: User, db: DB):
-    ids = selection.source_ids
+def selected_sources(db, user, ids):
     if len(set(ids)) != len(ids):
         raise HTTPException(422, "Choose at least two different readings.")
     by_id = {source["id"]: source for source in db.execute(SOURCE_LIST + " AND s.id=ANY(%s::uuid[])", (user, ids))}
@@ -342,6 +437,20 @@ def generate_comparison(selection: Selection, user: User, db: DB):
     if db.execute("""SELECT 1 FROM import_jobs
             WHERE owner=%s AND source_id=ANY(%s::uuid[]) AND design_backfill LIMIT 1""", (user, ids)).fetchone():
         raise HTTPException(409, "A selected reading is still being checked for conflicting choices. Try again shortly.")
+    return [by_id[source_id] for source_id in ids]
+
+
+@router.post("/summary")
+def comparison_summary(selection: LocalSelection, user: User, db: DB):
+    ids = selection.source_ids
+    sources = selected_sources(db, user, ids)
+    return {"sources": sources, "points": comparisons(db, user, ids)}
+
+
+@router.post("")
+def generate_comparison(selection: Selection, user: User, db: DB):
+    ids = selection.source_ids
+    sources = selected_sources(db, user, ids)
     config = formatter_settings()
     approved = consent(db, user)
     if not approved["ai_processing"] or approved["brief_provider"] != config.provider:
@@ -352,10 +461,11 @@ def generate_comparison(selection: Selection, user: User, db: DB):
                           (f"reading-comparison:{user}",)).fetchone()["acquired"]
     if not acquired:
         raise HTTPException(409, "A comparison is already being prepared. Try again shortly.")
-    sources = [by_id[source_id] for source_id in ids]
     passages = source_material(db, user, ids)
     statements = eligible_statements(db, user, ids, passages)
     batches = [(i, batch) for i, source_id in enumerate(ids) for batch in batch_passages(passages[source_id])]
+    key = comparison_key(config, approved, sources, passages, statements) if config.provider == "openrouter" else None
+    progress = resume(user, key)
     if reserve_generation(db, user) is None:
         raise HTTPException(429, "Today's formatting allowance is used. Try again tomorrow.")
     db.commit()
@@ -368,7 +478,7 @@ def generate_comparison(selection: Selection, user: User, db: DB):
 
     # Allow one extra call for the entire comparison. Retry only the failed stage
     # and recheck consent on the request thread before sending any more material.
-    can_retry = config.provider == "openrouter" and config.model == DEFAULT_OPENROUTER_MODEL
+    can_retry = config.provider == "openrouter"
 
     def stage(label, operation, *args, future=None):
         nonlocal can_retry
@@ -377,38 +487,59 @@ def generate_comparison(selection: Selection, user: User, db: DB):
             try:
                 return future.result() if future is not None else operation(config, *args, **options)
             except ModelUnavailable as error:
-                retry = can_retry and error.retry and error.reason in {"truncated", "response"}
+                limit = error.reason == "rate_limit" and config.provider == "openrouter"
+                delay = error.retry_after if limit else None
+                retry = can_retry and error.retry and (
+                    (delay is not None and delay <= MAX_RETRY_WAIT)
+                    or (config.model == DEFAULT_OPENROUTER_MODEL and error.reason in {"truncated", "response"}))
                 logger.warning("Comparison stage=%s provider=%s reason=%s retry=%s",
                                label, config.provider, error.reason, retry)
                 if not retry:
+                    if limit:
+                        pause(user, key, label, delay, progress)
+                        raise rate_limit_error(label, delay) from None
                     message = provider_message(config, error.reason) or "Please try again."
                     status = 429 if error.reason == "rate_limit" else 502
                     raise HTTPException(status, f"Comparison stopped during {label}. {message}") from None
                 can_retry = False
+                if delay is not None:
+                    sleep(delay)
+                else:
+                    options = {"max_tokens": 16384}
                 check_consent()
                 future = None
-                options = {"max_tokens": 16384}
 
     decisions = []
     seen = set()
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for start in range(0, len(batches), 3):
+        pending = [n for n in range(len(batches)) if n not in progress.batches]
+        for start in range(0, len(pending), 3):
             check_consent()
-            wave = batches[start:start + 3]
-            jobs = [(i, (sources[i], batch, statements[ids[i]])) for i, batch in wave]
-            results = [pool.submit(extract_batch, config, *args) for _, args in jobs]
-            for (index, args), result in zip(jobs, results, strict=True):
-                for decision in stage("decision extraction", extract_batch, *args, future=result):
-                    key = (index, decision["role"].casefold(), decision["mechanism"].casefold(),
-                           decision["rationale"], decision["tradeoff"], decision["scope"])
-                    if key not in seen:
-                        seen.add(key)
-                        decisions.append({"source": index, **decision})
+            jobs = {}
+            for n in pending[start:start + 3]:
+                i, batch = batches[n]
+                args = sources[i], batch, statements[ids[i]]
+                jobs[n] = args, pool.submit(extract_batch, config, *args)
+            # Save successful siblings even if the first batch was throttled.
+            for n, (_, result) in jobs.items():
+                if result.exception() is None:
+                    progress.batches[n] = result.result()
+            for n, (args, result) in jobs.items():
+                if n not in progress.batches:
+                    progress.batches[n] = stage("decision extraction", extract_batch, *args, future=result)
+    for n, (index, _) in enumerate(batches):
+        for decision in progress.batches[n]:
+            identity = (index, decision["role"].casefold(), decision["mechanism"].casefold(),
+                        decision["rationale"], decision["tradeoff"], decision["scope"])
+            if identity not in seen:
+                seen.add(identity)
+                decisions.append({"source": index, **decision})
     check_consent()
-    rows = (stage("alignment", compare_decisions, sources, decisions)
-            if len({d["source"] for d in decisions}) >= 2 else [])
+    if progress.rows is None:
+        progress.rows = (stage("alignment", compare_decisions, sources, decisions)
+                         if len({d["source"] for d in decisions}) >= 2 else [])
     check_consent()
-    rows = stage("evidence review", review_comparison, rows, sources, passages, decisions)
+    rows = stage("evidence review", review_comparison, progress.rows, sources, passages, decisions)
     check_consent()
     # Roles are internal alignment hints. Only return reviewed fields and source citations.
     for row in rows:

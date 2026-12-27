@@ -12,7 +12,7 @@ from fsrs import Card, Rating
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel, Field
 
-from . import calendar, candidates, connections, contexts, imports, knowledge_comparison, planning, progress, reading, retrieval, revision, source_graph
+from . import calendar, candidates, connections, contexts, imports, insights, knowledge_comparison, planning, progress, reading, retrieval, revision, source_graph
 from .auth import DB, User, router
 from .candidates import Decision
 from .extraction import reserve_generation
@@ -30,6 +30,7 @@ app.include_router(connections.router)
 app.include_router(contexts.router)
 app.include_router(imports.router)
 app.include_router(reading.router)
+app.include_router(insights.router)
 app.include_router(knowledge_comparison.router)
 app.include_router(source_graph.router)
 app.include_router(calendar.router)

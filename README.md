@@ -22,8 +22,8 @@ The default stack includes local semantic search. The first start downloads abou
 
 Open [localhost:3000](http://localhost:3000), create an account, and save your recovery code.
 
-1. Choose **Add source**, paste an article URL, and select **Create digest**. The digest presents a takeaway and short sections you can scan.
-2. Choose **Explore connections** to compare choices documented in two readings. Select a source to see the differences side by side and open the passage behind each point.
+1. Choose **Add source**, add text, an article URL or a text-based PDF and select **Create digest**. Answer from memory in **Active Recall** or choose **Read notes** for a takeaway and grouped bullets. Expand additional details and exceptions for a deeper review.
+2. When two readings give different uses or settings for the same technology, the notes show one pair automatically. Open either citation to highlight the exact text. Try the [two sample readings](docs/revision-comparison.md#try-a-pair). The bell opens the hourly **Comparison inbox**. **Compare designs** also selects a pair, with an optional manual comparison for up to 15 readings.
 3. Open **Calendar** to see automatic review slots. Drag a reading to another time or open the event to edit its date and time.
 
 ## Optional AI features
@@ -36,7 +36,7 @@ OPENROUTER_API_KEY=
 OPENROUTER_MODEL=meta/muse-ember-1.1:free
 ```
 
-Fill in the key locally. After upgrading the code, run `docker compose up -d --build api worker web` to apply pending migrations and update the services. In **Settings**, choose **Check OpenRouter connection**, enable **Format revision notes with OpenRouter** and save.
+Fill in the key locally. After upgrading the code, run `docker compose up -d --build api worker hourly web` to apply pending migrations and update the services. In **Settings**, choose **Check OpenRouter connection**, enable **Format revision notes with OpenRouter** and save.
 
 To switch models later, change only `OPENROUTER_MODEL` to another named `:free` model with JSON Schema support and run `docker compose up -d api worker`. RecallShift does not fall back to a paid model. See [provider configuration](docs/development.md#switch-generation-models) for limits and other providers.
 
@@ -44,6 +44,7 @@ Run `docker compose down` to stop the app. Data persists in a Docker volume. If 
 
 ## Documentation
 
+- [Research behind Active Recall and the comparison inbox](docs/active-recall.md)
 - [How revision and comparisons select evidence, with a worked example](docs/revision-comparison.md)
 - [Ingestion, search, graph evidence and revision scheduling](docs/engineering-recall.md)
 - [Development setup, optional features, and tests](docs/development.md)

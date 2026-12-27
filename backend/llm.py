@@ -1,5 +1,8 @@
 """Structured generation only. A request never falls back to another model or provider."""
 import json
+import math
+import time
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -21,14 +24,51 @@ MUSE_BUDGETS = {
 
 
 class ModelUnavailable(Exception):
-    def __init__(self, *, retry, reason="response"):
+    def __init__(self, *, retry, reason="response", retry_after=None):
         super().__init__(reason)
         self.retry = retry
         self.reason = reason
+        self.retry_after = retry_after
+
+
+def openrouter_limit(response):
+    """Keep only a bounded delay, never a provider's raw error or headers."""
+    try:
+        metadata = response.json()["error"]["metadata"]
+    except (KeyError, ValueError, TypeError):
+        metadata = None
+    metadata = metadata if isinstance(metadata, dict) else {}
+    nested = metadata.get("headers")
+    hints = {k.lower(): str(v) for k, v in nested.items()} if isinstance(nested, dict) else {}
+    hints.update(response.headers)
+    now = time.time()
+    delays = []
+    retry = hints.get("retry-after", "")
+    if retry.isdecimal() and len(retry) <= 10:
+        delays.append(int(retry))
+    elif retry:
+        try:
+            date = parsedate_to_datetime(retry)
+            if date.tzinfo:
+                delays.append(math.ceil(date.timestamp() - now))
+        except (TypeError, ValueError, OverflowError, OSError):
+            pass
+    reset = hints.get("x-ratelimit-reset", "")
+    if reset.isdecimal() and len(reset) in (10, 13):
+        # OpenRouter uses epoch milliseconds. Some upstreams use seconds.
+        delays.append(math.ceil(int(reset) / (1000 if len(reset) == 13 else 1) - now))
+    delay = max(delays, default=-1)
+    if delay < 0 and not retry and not reset and (metadata.get("provider_name") or metadata.get("provider_code")):
+        # A hosting provider throttled this model without giving a retry time.
+        delay = 3
+    return ModelUnavailable(retry=True, reason="rate_limit",
+                            retry_after=max(1, delay) if 0 <= delay <= 86400 else None)
 
 
 def http_error(response):
     status = response.status_code
+    if status == 429:
+        return "rate_limit"
     details = response.text[:2000].lower()
     if status == 402 or any(word in details for word in ("credit balance", "spending limit", "billing")):
         return "billing"
@@ -36,8 +76,6 @@ def http_error(response):
         return "credentials"
     if status == 404:
         return "model"
-    if status == 429:
-        return "rate_limit"
     return "provider" if status >= 500 else "request"
 
 
@@ -111,6 +149,8 @@ def structured_response(instructions, inputs, schema, name, config: FormatterSet
             code = str(data["error"].get("code")) if isinstance(data["error"], dict) else ""
             reason = {"429": "rate_limit", "402": "billing", "401": "credentials",
                       "403": "credentials", "404": "model"}.get(code, "provider")
+            if reason == "rate_limit" and config.provider == "openrouter":
+                raise openrouter_limit(response)
             raise ModelUnavailable(retry=reason in {"rate_limit", "provider"}, reason=reason)
         if config.provider == "xai":
             if data["status"] != "completed":
@@ -134,6 +174,8 @@ def structured_response(instructions, inputs, schema, name, config: FormatterSet
         return model, schema.model_validate_json(output)
     except httpx.HTTPStatusError as error:
         reason = http_error(error.response)
+        if reason == "rate_limit" and config.provider == "openrouter":
+            raise openrouter_limit(error.response) from None
         raise ModelUnavailable(retry=reason in {"rate_limit", "provider"}, reason=reason) from None
     except httpx.HTTPError:
         raise ModelUnavailable(retry=True, reason="network") from None

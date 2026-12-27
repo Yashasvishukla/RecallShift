@@ -2,7 +2,7 @@
 
 ## Docker options
 
-- **Lightweight imports.** Run `QWEN_EMBEDDINGS_URL= docker compose up -d --build web worker` to use article digests, keyword search, and shared-technology connections without a local model.
+- **Lightweight imports.** Run `QWEN_EMBEDDINGS_URL= docker compose up -d --build web worker hourly` to use article digests, keyword search, and shared-technology connections without a local model.
 - **Semantic indexing.** The default stack runs Qwen locally and caches roughly 1.2 GB of weights on first startup. The worker fills missing and outdated embeddings in the background. The previous `compose.semantic.yaml` command remains compatible.
 - **OpenRouter for generation.** Set `OPENROUTER_API_KEY` locally and follow the [configuration steps](#switch-generation-models).
 
@@ -41,9 +41,12 @@ CREATE DATABASE recallshift;
 \i backend/012_comparison_evidence.sql
 \i backend/013_openrouter.sql
 \i backend/014_refresh_design_evidence.sql
+\i backend/015_hourly_insights.sql
+\i backend/016_comparison_coverage.sql
+\i backend/017_contextual_roles.sql
 ```
 
-On an existing database, apply pending migrations in order. Migrations 012 and 014 clear the derived design index and schedule a rebuild from saved passages. Run the updated worker to repopulate the graph. During this rebuild, some comparisons will be unavailable. Create the worker login before applying `002_source_grounding.sql`.
+On an existing database, apply pending migrations in order. Run migration 017 with the updated services. It clears only the derived facts and inbox contexts, then schedules a rebuild from stored passages. Source chunks, embeddings, schedules, notification IDs and read receipts remain in place. The import worker refreshes local highlights and facts. The hourly service refreshes older contexts silently. Unsupported alerts disappear from the inbox. Local comparisons exclude sources still being rebuilt. Create the worker login before applying migration 002.
 
 Start the API with a connection URL for the restricted `recallshift_app` role. `COOKIE_SECURE=false` enables cookies for localhost HTTP. The API defaults to secure cookies for HTTPS.
 
@@ -59,7 +62,7 @@ WORKER_DATABASE_URL='postgresql://recallshift_worker:<password>@127.0.0.1:5432/r
   .venv/bin/python -m backend.import_worker
 ```
 
-In another terminal, install and start the frontend.
+For the comparison inbox, start the [hourly service](#hourly-comparison-inbox) with the same worker connection URL. In another terminal, install and start the frontend.
 
 ```sh
 cd frontend
@@ -67,7 +70,7 @@ npm ci
 npm run dev -- --hostname 127.0.0.1
 ```
 
-Open [the local app](http://127.0.0.1:3000). Create an account and set the review batch size and time zone. Paste a URL in **Add source**, read its digest, and explore connected sources. **Revision** presents the due sources as reading notes.
+Open [the local app](http://127.0.0.1:3000). Create an account and set the review batch size and time zone. Paste a URL in **Add source**. **Active Recall** opens in **Revision** when parsing finishes. **Read notes** opens the digest. The bell opens your **Comparison inbox**.
 
 From the frontend directory, run `npm run check` for TypeScript checks.
 
@@ -75,11 +78,33 @@ From the frontend directory, run `npm run check` for TypeScript checks.
 
 See the [worked example and evidence checks](revision-comparison.md).
 
-- **Digest.** Ingestion stores ranked excerpts with the original source. The app opens a single reading brief with a takeaway, descriptive headings, and short paragraphs or bullets. An enabled provider selects excerpt IDs and predefined headings. Each displayed point keeps the original wording and links to its saved passage.
-- **Compare designs.** Revision preselects readings added or marked reviewed today in the learner's time zone. The learner can compare two to six readable sources from the library. On request, the enabled formatter extracts decisions from every saved passage, aligns them by design question, and reviews the resulting rows against verbatim quotes and their context. The table links to the evidence and leaves unsupported cells empty. Each comparison uses one entry from the daily formatting allowance. Generation runs on demand and the results stay in the current view.
+- **Digest.** Ingestion stores ranked excerpts with the original source. Notes group the takeaway and bullets by heading. An enabled provider selects excerpt IDs and predefined headings. Additional limits and ordinary details remain available in expandable lists. Each point links to its saved passage.
+- **Automatic comparison.** GET /reading/comparison/pair returns one supported difference and up to two more for the same two readings and technology. The optional source query parameter fixes the first reading by UUID. No match returns a null pair. The query uses the local index immediately after parsing, independently of the hourly job, embeddings or model consent.
+- **Compare designs.** The **Choose readings manually** button opens the optional picker. It preselects readings added or reviewed today in the learner's time zone. `POST /reading/comparison/summary` takes two to fifteen distinct source IDs and groups indexed choices locally. It requires no formatter and spends no generation allowance. For two to six sources, an additional button can send the text to the enabled formatter for the existing question-by-question review at `POST /reading/comparison`. Only this optional step consumes one entry from the daily formatting allowance. A failed review leaves the local findings visible.
 - **Graph.** Parsing saves component uses, operational choices, and their page offsets in `design_facts` alongside the passages. An idle worker backfills existing readings from their saved text. The comparison joins facts by subject and question, requires an unambiguous value in each reading and at least one concrete difference, then ranks the qualifying readings. Equivalent durations compare equal. Each point opens its source quotation. Local rules recognize explicit English usage statements and scoped configuration fields. Implicit uses and ambiguous statements can be missed. The separate `/sources/{id}/graph/topics` endpoint supports lexical and vector topic discovery.
 - **Calendar.** A ready source receives the first available 15-minute slot in the two-hour window starting at the preferred local review time (6:00 p.m. by default). **Mark reviewed** schedules the next occurrence after 1, 3, 7, 14, then 30 days. Drag a slot in the calendar or open it to choose a date and time to the minute. Overdue reviews remain available in Revision. Time-zone offsets follow the saved IANA zone. Retries after a saved move or completion return the same result, and stale edits prompt a reload.
-- **Phase two.** The planned midnight job will group sources by the user's just-ended local day, calculate the same source relationships, and save the results for the next scheduled review. Use a per-owner, local-date processing key for safe retries. Sources still parsing or indexing at midnight should be picked up by a catch-up run.
+
+## Hourly comparison inbox
+
+Compose starts `hourly` alongside the API and import worker. After an upgrade, run `docker compose up -d --build api worker hourly web`. For a direct installation, apply all migrations through 017 and export `WORKER_DATABASE_URL` for the restricted worker login. Start the following process in its own terminal.
+
+```sh
+.venv/bin/python -m backend.hourly
+```
+
+The service checks for overdue work on startup and at the start of each UTC hour. If your deployment already runs cron, use this entry in place of the continuous process, with the same environment and your checkout path.
+
+```cron
+0 * * * * cd /path/to/RecallShift && .venv/bin/python -m backend.hourly --once
+```
+
+- An import schedules analysis at the next hour when it first reaches **ready**. The source is assumed read when saved. A manual review, a duplicate import receipt and an embedding refresh do not schedule new comparisons. Existing ready readings are indexed silently on upgrade. Leave the import worker running to finish any older design evidence backfill.
+- The service dispatches only due owners. A transaction takes a per-owner lock, sets the owner for row security, checks saved passages, inserts new contexts and marks the batch complete. A failed transaction stays pending. The continuous process retries failures within a minute. A successful empty run sends nothing. The job makes no external requests and needs no generation credentials.
+- Each reading retains its topic membership. The worker combines the representative excerpt signature with all unambiguous indexed choices for that topic. Two identical signatures contribute to coverage separately and share one context excerpt. A change in a later setting can produce a new comparison even when the lead excerpt matches. Two distinct non-null signatures are required to open an alert. A reading with only conflicting choices has a null signature. It can affect the denominator without triggering an alert. Older open tabs cannot acknowledge a newer alert.
+- `GET /reading/insights` pages through comparisons in groups of ten topics. `GET /reading/insights/unread` powers the bell on navigation, focus and once a minute while the tab is visible. `POST /reading/insights/{id}/read` acknowledges a single update. The learner can refresh the list without marking anything read.
+- The matcher favors explicit English statements. It checks full saved passages independently of the digest and omits detected retractions, conflicting choices and incomplete evidence. A concept can be missed when it is implicit, unrecognized or described across several paragraphs. Similar wording can still refer to different things. An alert shows attributed excerpts and explicit purpose or consequence cues. It does not establish a verified technical recommendation or even that two decisions conflict.
+
+See [research and evaluation criteria](active-recall.md) for the product rationale.
 
 ## Configure embeddings and revision formatting
 
@@ -104,7 +129,7 @@ The API and import worker use the same generation client in `backend/llm.py`. Ch
 | `xai` | `XAI_API_KEY` | `GROK_MODEL` | Set the desired xAI model explicitly |
 
 1. Set `LLM_PROVIDER=openrouter` and add an [OpenRouter API key](https://openrouter.ai/settings/keys). Use the model ID from the [model page](https://openrouter.ai/meta/muse-ember-1.1:free). Omit the page URL and endpoint query string. OpenRouter may route between eligible hosting providers for the selected model.
-2. For the initial update, run `docker compose up -d --build api worker web`. Migration 013 adds the provider choice and suggestion provenance without transferring prior consent.
+2. For the initial update, run `docker compose up -d --build api worker hourly web`. Migration 013 adds the provider choice and suggestion provenance without transferring prior consent.
 3. Use **Settings → Check OpenRouter connection** to check the key and public model listing. This sends no saved reading and does not test inference. Enable **Format revision notes with OpenRouter** and save to opt in. When opening a brief, excerpts are sent to the configured service. Comparing readings sends their saved passages. Optional examples and practice suggestions also send text when requested.
 4. To change models, set `OPENROUTER_MODEL` to a different named `:free` ID with [JSON Schema support](https://openrouter.ai/docs/guides/features/structured-outputs). Run `docker compose up -d api worker` to recreate both containers with the new environment. A plain restart does not reload Compose variables. Recheck the connection and evaluate a known comparison. The server ignores briefs cached for a different provider or requested model. Consent applies to the provider, so changing only the model keeps existing consent.
 
@@ -112,7 +137,11 @@ OpenRouter requests set `provider.require_parameters` and [price ceilings](https
 
 The app allows 20 generation operations per learner per UTC day. A comparison can make multiple upstream requests, one per extraction batch plus alignment and evidence review when warranted. [OpenRouter limits](https://openrouter.ai/docs/api/reference/limits) apply separately. Local Qwen embeddings and the rule-based graph are independent of generation.
 
-For Muse Ember 1.1 free, comparison requests use low reasoning effort. The completion allowance includes reasoning and the final JSON. Extraction gets 12,288 tokens, while alignment and evidence review each get 8,192. A truncated or malformed response can trigger one extra request per comparison with 16,384 tokens after the API rechecks permission. Only the failed stage or batch runs again. The API discards incomplete output and still requires a full evidence review. Refusals, rate limits and provider outages do not trigger this retry.
+For Muse Ember 1.1 free, comparison requests use low reasoning effort. The completion allowance includes reasoning and the final JSON. Extraction gets 12,288 tokens, while alignment and evidence review each get 8,192. A truncated or malformed response can trigger a retry with 16,384 tokens.
+
+For OpenRouter 429 errors, the API waits and retries the failed batch or stage if the indicated delay is at most ten seconds. When OpenRouter identifies a throttled upstream host without a reset time, the API waits three seconds. Longer or unidentified limits return a 429 to the learner, with a `Retry-After` header when known. All automatic retries share one extra request per comparison and recheck permission first. Evidence review is still required.
+
+After a 429, retry the same selection in the same order. The API can reuse completed extraction batches and alignment for up to 15 minutes. It keeps one interrupted comparison per learner in process memory, up to 16 total. A restart, a different API process, changed consent, model, selection or evidence can require fresh extraction. Repeating the request during a known cooldown on the same process uses no additional formatting allowance. A manual retry after the cooldown counts as a new comparison.
 
 If a comparison fails, check the stage and failure category in the error message or run `docker compose logs --tail 100 api`. Comparison warnings contain the stage, provider, error category and retry decision. They omit credentials, saved text and model output.
 
@@ -144,6 +173,8 @@ TEST_WORKER_DATABASE_URL='postgresql://recallshift_worker:<password>@127.0.0.1:5
 The tests cover review scheduling, connections and transfer, import recovery, search, evidence validation, and learner isolation. The generation tests use a synthetic provider response to exercise evidence validation and recovery.
 
 With the frontend running and `TEST_DATABASE_URL` pointing to a disposable, migrated test database, run `.venv/bin/python -m backend.tests.browser_comparison` to exercise comparison and revision links through Chrome. It routes API calls through the FastAPI test client with simulated provider responses.
+
+With the same local frontend and both test database URLs set, run `.venv/bin/python -m backend.tests.browser_insights` for URL capture with a synthetic article, retry, hourly delivery, source links, responsive layouts and persistent read status. Stop other workers on this disposable database while this test advances the queue.
 
 With the app running against the test database, run the browser journey from the repository root. It imports a public article using only its URL, reads the formatted brief, follows a graph connection, drags a calendar slot, changes the time in the mobile form, and retries a review after a simulated lost response. It checks desktop and narrow layouts with reduced motion.
 

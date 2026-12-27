@@ -1,0 +1,5 @@
+For live updates, the feed uses Kafka for fan-out so that search and notification workers can consume events independently.
+
+We use one shared Kafka topic. Kafka partitions events by author_id. This keeps an author’s updates on the same partition.
+
+Search and notifications use separate consumer groups. Each worker must tolerate duplicate deliveries.

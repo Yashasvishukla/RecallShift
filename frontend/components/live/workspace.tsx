@@ -13,9 +13,10 @@ import {
 } from "./client";
 import { Login, Settings } from "./account";
 import { Capture, Library, Source } from "./notes";
-import { ReadingQueue, ReadSource } from "./reading";
+import { ReadingQueue } from "./reading";
 import { Calendar } from "./calendar";
 import { KnowledgeComparison } from "./knowledge-comparison";
+import { ComparisonInbox } from "./insights";
 import { SourceGraph } from "./source-graph";
 import { ConnectionDetail, Connections, ProposeConnection } from "./connections";
 
@@ -93,7 +94,9 @@ function History({ me, id }: { me: Me; id?: string }) {
   );
 }
 
-function Private({ path, focus, day }: { path: string; focus?: string; day?: string }) {
+type WorkspaceLocation = { path: string; focus?: string; day?: string; topic?: string };
+
+function Private({ path, focus, day, topic }: WorkspaceLocation) {
   const { value: me, setValue: saveMe, ...state } = useResource<Me>("/me");
   useEffect(() => {
     const changed = (e: StorageEvent) => {
@@ -113,14 +116,15 @@ function Private({ path, focus, day }: { path: string; focus?: string; day?: str
   if (path === "/knowledge/new") return <Capture me={me} />;
   if (path === "/knowledge") return <Library me={me} />;
   if (path === "/calendar") return <Calendar me={me} selectedDay={day} key={day} />;
-  if (path === "/graph") return <SourceGraph me={me} focus={focus} />;
+  if (path === "/graph") return <SourceGraph key={focus ?? "topic:" + (topic ?? "")} me={me} focus={focus} topic={topic} />;
+  if (path === "/insights") return <ComparisonInbox me={me} />;
   if (path === "/connections") return <Connections me={me} />;
   if (path === "/connections/new") return <ProposeConnection me={me} />;
   if (path.startsWith("/connections/")) return <ConnectionDetail id={path.split("/")[2]} me={me} />;
   if (path.startsWith("/sources/"))
     return <Source id={path.split("/")[2]} me={me} />;
   if (path === "/revision/compare") return <KnowledgeComparison me={me} focus={focus} />;
-  if (path.startsWith("/revision/read/")) return <ReadSource id={path.split("/")[3]} me={me} />;
+  if (path.startsWith("/revision/read/")) return <Source id={path.split("/")[3]} me={me} revision />;
   if (path === "/revision/history" || path.endsWith("/results"))
     return <History id={path.split("/")[3]} me={me} />;
   if (path === "/settings" || path === "/onboarding")
@@ -128,6 +132,6 @@ function Private({ path, focus, day }: { path: string; focus?: string; day?: str
   return <ReadingQueue me={me} />;
 }
 
-export function Workspace({ path, focus, day }: { path: string; focus?: string; day?: string }) {
-  return path === "/login" ? <Login /> : <Private path={path} focus={focus} day={day} />;
+export function Workspace(location: WorkspaceLocation) {
+  return location.path === "/login" ? <Login /> : <Private {...location} />;
 }

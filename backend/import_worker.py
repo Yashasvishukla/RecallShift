@@ -44,7 +44,10 @@ def claim(db):
             if legacy:
                 key = (legacy["owner"], legacy["source_id"])
                 scope(db, key[0])
-                index_design_facts(db, key)
+                passages = index_design_facts(db, key)
+                if passages:
+                    source = db.execute("SELECT title FROM sources WHERE owner=%s AND id=%s", key).fetchone()
+                    save_digest(db, key, passages, source["title"])
                 db.execute("UPDATE import_jobs SET design_backfill=false WHERE owner=%s AND source_id=%s", key)
                 return {}
         if not job and os.getenv("QWEN_EMBEDDINGS_URL"):

@@ -10,6 +10,7 @@ from time import monotonic
 from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
 from .design_comparisons import index_design_facts
+from .evidence import LIST_MARKER
 
 MAX_TEXT = 120_000
 MAX_PAGES = 60
@@ -17,6 +18,9 @@ WEB_BYTES = 2 * 1024 * 1024
 CHUNK_SIZE = 1800
 CHUNK_BOUNDARIES = (
     re.compile(r"\r?\n(?:[ \t]*\r?\n)+"),
+    # Keep the list marker and its text together. The period in "141. "
+    # would otherwise look like a valid end of sentence to the next rule.
+    re.compile(r"\n(?=[ \t]*" + LIST_MARKER.pattern + ")"),
     re.compile(r"[.!?](?=\s)"),
     re.compile(r"\n"),
     re.compile(r"[ \t]+"),

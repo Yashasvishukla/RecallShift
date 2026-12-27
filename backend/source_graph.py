@@ -7,9 +7,11 @@ from fastapi import APIRouter, HTTPException
 from psycopg.types.json import Jsonb
 
 from .auth import DB, User
+from .comparison_summary import choice_label, ranked_pair, reference_topics
 from .embeddings import VERSION
-from .evidence import neighboring_statements
+from .evidence import neighboring_statements, statement_spans
 from .reading import COMMON, SENTENCE
+from .usage import split_context
 
 router = APIRouter()
 MAX_NEIGHBORS = 6
@@ -31,6 +33,10 @@ MECHANISM = re.compile(r"\b(?:works by|operates by|is implemented by|achieves [^
 DEFINITION = re.compile(r"^\s+(?:(?:is|are) (?:a|an|the|defined as)|means|refers to|stands for)\b", re.I)
 PREDICATE = re.compile(r"\s+(?:is (?:a|an|defined as)|means|refers to|works by|requires?|enables?|allows?|is used (?:for|to))\b", re.I)
 QUOTE_LIMIT = 360
+ATTACHED_LIMIT = re.compile(
+    r"^(?:(?:the|a) (?:trade[ -]off|downside|limitation|cost) (?:is|of this)|"
+    r"(?:with|under|in) this (?:approach|design|configuration),? .{0,85}?\b(?:must|cannot|requires?|only)\b|"
+    r"this (?:approach|design|configuration|choice) (?:requires?|adds|costs|limits|cannot|depends on))\b", re.I)
 DETAIL_AFTER_TOPIC = (
     ("Definition", r"(?:is|are) (?:defined as |(?=an? |the ))|refers? to |means? "),
     ("Requirement", r"(?:requires?|must) "),
@@ -382,6 +388,47 @@ def shared_topics(id: UUID, user: User, db: DB):
 
 @router.get("/sources/{id}/graph")
 def graph(id: UUID, user: User, db: DB):
+    return graph_for_source(id, user, db)
+
+
+@router.get("/graph/reference")
+def reference(user: User, db: DB, topic: str | None = None):
+    """Open a supported contrast even when the newest reading stands alone."""
+    if match := ranked_pair(db, user, include_transports=True, topic=topic):
+        primary, peer = match["ids"]
+        return graph_for_source(primary, user, db, preferred_peer=peer, preferred_topic=match["topic"], topic=topic)
+    if topic is not None:
+        return None
+    latest = db.execute("""SELECT id FROM sources WHERE owner=%s ORDER BY
+        EXISTS (SELECT 1 FROM source_chunks c WHERE (c.owner,c.source_id)=(sources.owner,sources.id)) DESC,
+        created_at DESC,id LIMIT 1""", (user,)).fetchone()
+    return graph_for_source(latest["id"], user, db) if latest else None
+
+
+@router.get("/graph/reference/topics")
+def graph_reference_topics(user: User, db: DB):
+    return reference_topics(db, user)
+
+
+def attached_limit(passage, end, base):
+    """Only surface a complete, directly attached trade-off from the same paragraph."""
+    suffix = passage[end:]
+    remainder = suffix.lstrip()
+    spacing = suffix[:len(suffix) - len(remainder)]
+    if (not passage[:end].endswith((".", "!")) or not spacing or re.search(r"\n\s*\n", spacing)
+            or not ATTACHED_LIMIT.match(remainder)):
+        return None
+    span = next(statement_spans(remainder), None)
+    if span is None:
+        return None
+    quote = remainder[:span[1]].rstrip()
+    if not quote.endswith((".", "!")) or len(quote) > QUOTE_LIMIT:
+        return None
+    start = base + end + len(spacing)
+    return {"quote": quote, "quote_start": start, "quote_end": start + len(quote)}
+
+
+def graph_for_source(id, user, db, *, preferred_peer=None, preferred_topic=None, topic=None):
     source = db.execute("""SELECT s.id,s.title,s.kind,count(c.ordinal) AS passages,
         count(c.embedding) FILTER (WHERE c.embedding_version=%s) AS indexed
         FROM sources s LEFT JOIN source_chunks c ON (c.owner,c.source_id)=(s.owner,s.id)
@@ -391,22 +438,34 @@ def graph(id: UUID, user: User, db: DB):
     pending = db.execute("SELECT 1 FROM import_jobs WHERE owner=%s AND design_backfill LIMIT 1", (user,)).fetchone()
     # Select a witness only when the source makes one unambiguous choice for this facet.
     # Bound output after verifying both sides, so popular mentions cannot crowd out a real comparison.
-    rows = db.execute("""WITH focus AS (
-        SELECT topic,facet,min(choice) AS choice FROM design_facts WHERE owner=%s AND source_id=%s
+    rows = db.execute("""WITH rebuilding AS (
+        SELECT source_id FROM import_jobs WHERE owner=%s AND design_backfill
+    ), focus AS (
+        SELECT topic,facet,min(choice) AS choice,max(context_rank) AS quality FROM design_facts WHERE owner=%s AND source_id=%s
+        AND source_id NOT IN (SELECT source_id FROM rebuilding)
+        AND (%s::text IS NULL OR topic=%s)
         GROUP BY topic,facet HAVING min(choice)=max(choice)
     ), paired AS (
-        SELECT p.source_id,p.topic,p.facet,f.choice AS left_choice,min(p.choice) AS right_choice
+        SELECT p.source_id,p.topic,p.facet,f.choice AS left_choice,min(p.choice) AS right_choice,
+            max(f.quality)+max(p.context_rank) AS quality
         FROM focus f JOIN design_facts p USING(topic,facet) WHERE p.owner=%s AND p.source_id<>%s
+        AND p.source_id NOT IN (SELECT source_id FROM rebuilding)
         GROUP BY p.source_id,p.topic,p.facet,f.choice HAVING min(p.choice)=max(p.choice)
     ), subjects AS (
         SELECT source_id,topic,count(*) FILTER (WHERE left_choice<>right_choice) AS differences,
+            bool_or(facet='Role' AND left_choice<>right_choice) AS role_difference,
+            max(quality) FILTER (WHERE left_choice<>right_choice) AS quality,
             count(*) AS dimensions FROM paired GROUP BY source_id,topic HAVING bool_or(left_choice<>right_choice)
     ), ranked AS (
-        SELECT *,row_number() OVER (PARTITION BY source_id ORDER BY differences DESC,dimensions DESC,topic) AS pos
+        SELECT *,row_number() OVER (PARTITION BY source_id ORDER BY
+            (source_id=%s::uuid AND topic=%s::text) DESC NULLS LAST,role_difference DESC,quality DESC,
+            differences DESC,dimensions DESC,topic) AS pos
         FROM subjects
     ), peers AS (
-        SELECT source_id FROM ranked WHERE pos=1 ORDER BY differences DESC,dimensions DESC,source_id LIMIT %s
+        SELECT source_id,role_difference,quality,differences,dimensions FROM ranked WHERE pos=1
+        ORDER BY (source_id=%s::uuid) DESC NULLS LAST,role_difference DESC,quality DESC,differences DESC,dimensions DESC,source_id LIMIT %s
     ) SELECT s.id,s.title,s.kind,p.topic,p.facet,p.left_choice<>p.right_choice AS differs,r.differences,r.dimensions,
+        p.left_choice,p.right_choice,
         a.detail AS left_detail,a.ordinal AS left_ordinal,a.quote_start AS left_start,a.quote_end AS left_end,
         b.detail AS right_detail,b.ordinal AS right_ordinal,b.quote_start AS right_start,b.quote_end AS right_end,
         ca.passage AS left_context,ca.page AS left_page,ca.start_offset AS left_base,
@@ -414,25 +473,32 @@ def graph(id: UUID, user: User, db: DB):
         FROM peers JOIN sources s ON s.owner=%s AND s.id=peers.source_id
         JOIN ranked r ON r.source_id=s.id AND r.pos<=4 JOIN paired p ON (p.source_id,p.topic)=(r.source_id,r.topic)
         CROSS JOIN LATERAL (SELECT * FROM design_facts WHERE owner=s.owner AND source_id=%s
-            AND topic=p.topic AND facet=p.facet ORDER BY quote_end-quote_start,ordinal,quote_start LIMIT 1) a
+            AND topic=p.topic AND facet=p.facet ORDER BY context_rank DESC,quote_end-quote_start,ordinal,quote_start LIMIT 1) a
         CROSS JOIN LATERAL (SELECT * FROM design_facts WHERE owner=s.owner AND source_id=s.id
-            AND topic=p.topic AND facet=p.facet ORDER BY quote_end-quote_start,ordinal,quote_start LIMIT 1) b
+            AND topic=p.topic AND facet=p.facet ORDER BY context_rank DESC,quote_end-quote_start,ordinal,quote_start LIMIT 1) b
         JOIN source_chunks ca ON (ca.owner,ca.source_id,ca.ordinal)=(a.owner,a.source_id,a.ordinal)
         JOIN source_chunks cb ON (cb.owner,cb.source_id,cb.ordinal)=(b.owner,b.source_id,b.ordinal)
-        ORDER BY r.differences DESC,r.dimensions DESC,s.id,r.pos,
+        ORDER BY (s.id=%s::uuid) DESC NULLS LAST,peers.role_difference DESC,peers.quality DESC,peers.differences DESC,
+            peers.dimensions DESC,s.id,r.pos,
             (p.left_choice<>p.right_choice) DESC,
-            CASE p.facet WHEN 'Storage structure' THEN 1 WHEN 'Access pattern' THEN 2 WHEN 'TTL' THEN 3
-                WHEN 'Role' THEN 4 ELSE 5 END,p.facet""",
-        (user, id, user, id, MAX_NEIGHBORS, user, id)).fetchall()
+            CASE p.facet WHEN 'Role' THEN 0 WHEN 'Workload' THEN 1 WHEN 'Delivery method' THEN 2
+                WHEN 'Storage structure' THEN 3 WHEN 'Access pattern' THEN 4 WHEN 'Topic layout' THEN 5
+                WHEN 'Partition key' THEN 6 WHEN 'TTL' THEN 7 ELSE 8 END,p.facet""",
+        (user, user, id, topic, topic, user, id, preferred_peer, preferred_topic, preferred_peer,
+         MAX_NEIGHBORS, user, id, preferred_peer)).fetchall()
 
     def evidence(row, side):
         base, start, end, passage = (row[f"{side}_{key}"] for key in ("base", "start", "end", "context"))
+        quote = passage[start-base:end-base]
         return {"ordinal": row[f"{side}_ordinal"], "page": row[f"{side}_page"],
-                "quote_start": start, "quote_end": end, "start_offset": base, "quote": passage[start-base:end-base],
-                "detail": row[f"{side}_detail"], "context": passage}
+                "quote_start": start, "quote_end": end, "start_offset": base, "quote": quote,
+                "choice": choice_label(row["facet"], row[f"{side}_choice"]),
+                "detail": row[f"{side}_detail"], "context": passage, **split_context(quote),
+                "limit": attached_limit(passage, end-base, base)}
 
     edges = {}
     subjects = {}
+    boundary_limits = []
     for row in rows:
         peer, topic = row["id"], row["topic"]
         pair = {"focus": evidence(row, "left"), "related": evidence(row, "right")}
@@ -446,4 +512,15 @@ def graph(id: UUID, user: User, db: DB):
         points = subjects[peer, topic]["points"]
         if len(points) < 6:
             points.append({"facet": row["facet"], "differs": row["differs"], "evidence": pair})
+            for side, source_id in (("focus", id), ("related", peer)):
+                excerpt = pair[side]
+                limit = excerpt["limit"]
+                if limit and not excerpt["context"][limit["quote_end"] - excerpt["start_offset"]:].strip():
+                    boundary_limits.append((source_id, excerpt))
+    if boundary_limits:
+        targets = {(source_id, excerpt["ordinal"]) for source_id, excerpt in boundary_limits}
+        statements = neighboring_statements(db, user, targets)
+        for source_id, excerpt in boundary_limits:
+            if excerpt["limit"]["quote"] not in statements[source_id][excerpt["ordinal"]]:
+                excerpt["limit"] = None
     return {"source": source, "connections": list(edges.values()), "indexing": bool(pending)}

@@ -2,10 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowLeft, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronRight, Columns2, Sparkles } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, BookOpen, CalendarDays, Check, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
 import { Action } from "../common";
 import { Button } from "../ui/button";
 import { api, calendarHref, date, Me, SourceKind, useAction, useResource, Waiting } from "./client";
+import { AutomaticComparison } from "./paired-use";
 
 export const sourceKinds: Record<SourceKind, string> = {
   url: "Article", note: "Note", text: "Text", pdf: "PDF",
@@ -23,6 +24,7 @@ export type Digest = SourceLabel & {
   review: ReviewState;
   questions: { cue: string; question: string; answer: string }[];
   additional?: Citation[];
+  details?: Citation[];
   context_passages?: number[];
   passage_count?: number;
 };
@@ -43,6 +45,23 @@ function Excerpt({ brief, id, text }: { brief: Pick<Brief, "evidence">; id: stri
       {ordinal == null ? "View source" : "View passage " + (ordinal + 1)} <ArrowUpRight size={13} aria-hidden />
     </Link>
   </>}</>;
+}
+
+function FurtherPoints({ items, id, limits = false }: { items: Citation[]; id: string; limits?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(8);
+  if (!items.length) return null;
+  return <details className="reading-section" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{limits ? "Limits and exceptions" : "Further details in source order"} · {items.length} more {items.length === 1 ? "point" : "points"}</summary>
+    {open && <>
+      <ul>{items.slice(0, count).map(item => <li key={item.quote}>
+        <Excerpt id={id} brief={{ evidence: [item] }} text={item.quote} />
+      </li>)}</ul>
+      {count < items.length && <button type="button" className="text-action" onClick={() => setCount(count + 8)}>
+        Show {Math.min(8, items.length - count)} more ({items.length - count} remaining)
+      </button>}
+    </>}
+  </details>;
 }
 
 export function ReadingBrief({ me, digest }: { me: Me; digest: Digest }) {
@@ -70,34 +89,42 @@ export function ReadingBrief({ me, digest }: { me: Me; digest: Digest }) {
     <div className="original-copy">{brief.evidence.map((item) => <span key={item.ordinal}>{item.quote}</span>)}</div>
   </section>;
   const issue = revision || notes ? null : status.error || digest.format_message;
-  const additional = digest.additional?.filter(item => !brief.evidence.some(e => e.quote === item.quote)) ?? [];
-  const passages = new Set(brief.evidence.map(e => e.ordinal));
+  const selected = new Set(brief.evidence.map(e => e.quote));
+  const additional = digest.additional?.filter(item => !selected.has(item.quote)) ?? [];
+  const details = digest.details?.filter(item => !selected.has(item.quote)) ?? [];
+  const passages = new Set([...brief.evidence, ...additional, ...details].map(e => e.ordinal));
   return <>
     <div className="reading-document">
       <section className="reading-takeaway">
         <h2>In brief</h2><p><Excerpt id={id} brief={brief} text={brief.takeaway} /></p>
       </section>
-      {brief.sections.map(({ heading, paragraphs, bullets }, i) => <section key={i} className="reading-section">
+      <AutomaticComparison key={id} me={me} focus={id} inline />
+      {brief.sections.map(({ heading, paragraphs, bullets: list }, i) => {
+        const bullets = [...paragraphs, ...list];
+        return <section key={i} className="reading-section">
         <h2>{heading}</h2>
-        {paragraphs.map((text, index) => <p key={index}><Excerpt id={id} brief={brief} text={text} /></p>)}
-        {bullets.length > 0 && <ul>{bullets.map((text, index) => <li key={index}><Excerpt id={id} brief={brief} text={text} /></li>)}</ul>}
-      </section>)}
-      {additional.length > 0 && <details className="reading-section">
-        <summary>Check {additional.length} more {additional.length === 1 ? "excerpt" : "excerpts"} for limits and exceptions</summary>
-        <ul>{additional.map((item, i) => <li key={i}>
-          <Excerpt id={id} brief={{ evidence: [item] }} text={item.quote} />
-        </li>)}</ul>
-      </details>}
+        {bullets.length > 0 && <ul>{bullets.slice(0, 3).map((text, index) => <li key={index}>
+          <Excerpt id={id} brief={brief} text={text} />
+        </li>)}</ul>}
+        {bullets.length > 3 && <details className="reading-more">
+          <summary>{bullets.length - 3} more {bullets.length === 4 ? "point" : "points"} in this section</summary>
+          <ul>{bullets.slice(3).map((text, index) => <li key={index}>
+            <Excerpt id={id} brief={brief} text={text} />
+          </li>)}</ul>
+        </details>}
+      </section>})}
+      <FurtherPoints id={id} items={additional} limits />
+      <FurtherPoints id={id} items={details} />
       {!!digest.context_passages?.length && <section className="reading-section">
         <h2>Read in context</h2>
-        <p>These passages contain long or split statements. Check the surrounding text for qualifications.</p>
+        <p>These passages include long statements, fragments or other text that needs its surrounding context.</p>
         <div className="reading-actions">{digest.context_passages.map(n =>
           <Link className="evidence-link" key={n} href={"/sources/" + id + "#passage-" + n} target="_blank" rel="noreferrer">
             View passage {n + 1} <ArrowUpRight size={13} aria-hidden />
           </Link>)}</div>
       </section>}
       {!!digest.passage_count && digest.passage_count > 1 && <p className="reading-section reading-coverage">
-        This brief quotes {passages.size} of {digest.passage_count} saved passages. It may leave out details.{" "}
+        These notes quote {passages.size} of {digest.passage_count} saved passages, including expandable points.{" "}
         <Link className="evidence-link" href={"/sources/" + id + "#passage-0"} target="_blank" rel="noreferrer">
           Read the full text <ArrowUpRight size={13} aria-hidden />
         </Link>
@@ -111,26 +138,82 @@ export function ReadingBrief({ me, digest }: { me: Me; digest: Digest }) {
   </>;
 }
 
-export function ReadSource({ me, id, inQueue = false, onRead }: {
-  me: Me; id: string; inQueue?: boolean; onRead?: () => Promise<void>;
+function QueuedReading({ me, id, onRead }: {
+  me: Me; id: string; onRead: () => Promise<void>;
 }) {
   const { value: digest, setValue, ...state } = useResource<Digest>("/sources/" + id + "/digest", me.id);
   if (!digest || digest.id !== id) return <Waiting {...state} />;
-  return <ReadingReview key={id} {...{ digest, me, inQueue }} onSave={async (review) => {
+  return <ReadingReview key={id} digest={digest} me={me} inQueue onSave={async (review) => {
     setValue({ ...digest, review });
-    await onRead?.();
+    await onRead();
   }} />;
 }
 
-function ReadingReview({ digest, me, inQueue, onSave }: {
-  digest: Digest; me: Me; inQueue: boolean; onSave: (review: ReviewState) => Promise<void>;
+function ActiveRecall({ digest, onNotes }: { digest: Digest; onNotes: () => void }) {
+  const [round, setRound] = useState(digest.questions);
+  const [index, setIndex] = useState(0);
+  const [draft, setDraft] = useState("");
+  const [revealed, reveal] = useState(false);
+  const [missed, setMissed] = useState<number[]>([]);
+  const question = round[index];
+  const last = index + 1 === round.length;
+  const repeat = missed.includes(index);
+
+  function advance() {
+    if (last) {
+      setRound(missed.map(i => round[i]));
+      setMissed([]);
+      setIndex(0);
+    } else {
+      setIndex(index + 1);
+    }
+    setDraft("");
+    reveal(false);
+  }
+
+  return <section className="reading-card reading-recall" aria-label="Active Recall">
+    <div className="recall-header">
+      <strong>Active Recall</strong>
+      <small>{index + 1} of {round.length}</small>
+    </div>
+    <progress value={index + 1} max={round.length} aria-label="Current question" />
+    <div aria-live="polite" aria-atomic="true">
+      {question.cue && <p className="recall-cue">{question.cue}</p>}
+      <h2>{question.question}</h2>
+      {revealed && digest.brief && <>
+        {draft.trim() && <div className="recall-response"><small>Your answer</small><p>{draft}</p></div>}
+        <div className="recall-evidence">
+          <small>From the source</small>
+          <p><Excerpt id={digest.id} brief={digest.brief} text={question.answer} /></p>
+        </div>
+      </>}
+    </div>
+    {!revealed ? <label className="recall-draft">Answer from memory
+      <textarea rows={2} maxLength={2000} autoComplete="off" value={draft}
+        onChange={e => setDraft(e.target.value)} placeholder="Say it in your own words or jot it down here." />
+      <small>Optional. Your answer stays on this screen.</small>
+    </label> : <label className="check recall-repeat">
+      <input type="checkbox" checked={repeat} onChange={() =>
+        setMissed(repeat ? missed.filter(i => i !== index) : [...missed, index])} />
+      Ask me again at the end
+    </label>}
+    <div className="reading-actions">
+      {!revealed ? <Button onClick={() => reveal(true)}>Show answer</Button>
+        : !last ? <Button onClick={advance}>Next question <ChevronRight size={16} aria-hidden /></Button>
+        : missed.length > 0 && <Button onClick={advance}><RotateCcw size={16} aria-hidden /> Retry selected ({missed.length})</Button>}
+      <Button variant={revealed && last && !missed.length ? "default" : "secondary"} onClick={onNotes}>
+        Read notes
+      </Button>
+    </div>
+  </section>;
+}
+
+export function ReadingReview({ digest, me, inQueue = false, onSave }: {
+  digest: Digest; me: Me; inQueue?: boolean; onSave: (review: ReviewState) => Promise<void>;
 }) {
   const { busy, run, error } = useAction();
   const { id } = digest;
-  const [index, setIndex] = useState(0);
-  const [revealed, reveal] = useState(false);
-  const question = digest.questions[index];
-  const showNotes = !question;
+  const [showNotes, setShowNotes] = useState(!digest.questions.length);
   const alreadyReviewed = digest.review.count > 0 && digest.review.due_at && Date.parse(digest.review.due_at) > Date.now();
   function finish(tomorrow: boolean) {
     void run(async () => {
@@ -143,25 +226,9 @@ function ReadingReview({ digest, me, inQueue, onSave }: {
     {!inQueue && <Link className="reading-back" href="/revision"><ArrowLeft size={16} aria-hidden /> Revision</Link>}
     {inQueue ? <header className="reading-article-head"><p>{sourceKinds[digest.kind]}</p><h2>{digest.title}</h2></header>
       : <PageHeading title={digest.title} />}
-    {question && digest.brief && <section className="reading-card reading-recall" aria-label="Recall practice">
-      <div aria-live="polite">
-        <small>{revealed ? "From the source" : "Answer from memory"}{digest.questions.length > 1 && " · " + (index + 1) + " of " + digest.questions.length}</small>
-        {!revealed && question.cue && <p className="source-quote">{question.cue}</p>}
-        <h2>{question.question}</h2>
-        {revealed && <p><Excerpt id={id} brief={digest.brief} text={question.answer} /></p>}
-      </div>
-      <div className="reading-actions">
-        {!revealed && <Button onClick={() => reveal(true)}>Show answer</Button>}
-        {revealed && index + 1 < digest.questions.length && <Button onClick={() => {
-          reveal(false);
-          setIndex(index + 1);
-        }}>Next question</Button>}
-        <Button variant={revealed && index + 1 === digest.questions.length ? "default" : "secondary"}
-          onClick={() => setIndex(digest.questions.length)}>Read notes</Button>
-      </div>
-    </section>}
     {!digest.brief ? <p>This source is still being processed.</p>
-      : showNotes && <ReadingBrief me={me} digest={digest} />}
+      : showNotes ? <ReadingBrief me={me} digest={digest} />
+      : <ActiveRecall digest={digest} onNotes={() => setShowNotes(true)} />}
     {showNotes && digest.brief && <footer className="reading-review-footer">
       {alreadyReviewed ? <p role="status"><Check size={18} aria-hidden /> Next review {date(digest.review.due_at!, me)}</p>
         : <>
@@ -204,14 +271,13 @@ export function ReadingQueue({ me }: { me: Me }) {
         {queue?.due_count ? queue.due_count + (queue.due_count === 1 ? " source to review" : " sources to review") : undefined}
       </PageHeading>
       <div className="reading-actions">
-        <Action href="/revision/compare" variant="secondary"><Columns2 size={17} aria-hidden /> Compare designs</Action>
         <Action href="/calendar" variant="secondary"><CalendarDays size={17} aria-hidden /> Open calendar</Action>
       </div>
     </div>
     <div className="sr-only" role="status">{announcement}</div>
     {!queue ? <Waiting {...state} /> : active ? <div className="reading-queue-layout">
       <div className="reading-queue-content">
-        <ReadSource me={me} id={active.id} key={active.id} inQueue onRead={async () => {
+        <QueuedReading me={me} id={active.id} key={active.id} onRead={async () => {
           announce(active.title + " marked reviewed.");
           try {
             setValue(await api<Queue>("/reading/queue", "GET", undefined, me.id));
@@ -237,7 +303,8 @@ export function ReadingQueue({ me }: { me: Me }) {
     </div> : <section className="reading-empty">
       <span className="reading-icon"><BookOpen size={26} aria-hidden /></span>
       <h2>{queue.source_count ? "You’re caught up" : "Add your first source"}</h2>
-      <p>{queue.next_due ? "Next review " + date(queue.next_due, me) : "Save an article to start your reading queue."}</p>
+      <p>{queue.next_due ? "Next review " + date(queue.next_due, me) : "Save an article to start Active Recall."}</p>
+      {queue.source_count > 0 && <Link href="/knowledge">Practice a reading from your library</Link>}
       <Action href={queue.next_due ? calendarHref(queue.next_due, me) : queue.source_count ? "/calendar" : "/knowledge/new"}>{queue.source_count ? "View calendar" : "Add source"}</Action>
     </section>}
   </>;
