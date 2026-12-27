@@ -6,7 +6,7 @@ import { ArrowLeft, ArrowRight, ArrowUpRight, BookOpen, ChevronRight, FileText, 
 import { Action } from "../common";
 import { Button } from "../ui/button";
 import { api, calendarHref, date, ImportStatus, Me, Note, SourceKind, useAction, useResource, Waiting } from "./client";
-import { Digest, ReadingBrief, PageHeading, SourceLabel, sourceKinds } from "./reading";
+import { Digest, ReadingBrief, ReadingReview, PageHeading, SourceLabel, sourceKinds } from "./reading";
 import { LibrarySearch } from "./search";
 
 type SavedSource = SourceLabel & { import_status: ImportStatus["status"] | null };
@@ -34,7 +34,7 @@ export function Capture({ me }: { me: Me }) {
   const [kind, setKind] = useState<SourceKind>("url");
   const { busy, run, error } = useAction();
   return <>
-    <PageHeading title="Add a source">Save something you want to remember.</PageHeading>
+    <PageHeading title="Add a source">Finished reading? Start Active Recall, then check your answers against the saved text.</PageHeading>
     <div className="capture-card reading-card">
       <div className="capture-tabs" aria-label="Source type" role="group">
         {formats.map(({ value, label, icon: Icon }) => <button type="button" key={value} disabled={busy}
@@ -56,7 +56,7 @@ export function Capture({ me }: { me: Me }) {
             ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
           };
           const result = await api<{ id: string }>("/sources", "POST", input, me.id);
-          location.assign("/sources/" + result.id);
+          location.assign("/revision/read/" + result.id);
         });
       }}>
         {kind === "url" ? <>
@@ -79,11 +79,17 @@ export function Capture({ me }: { me: Me }) {
   </>;
 }
 
-export function Source({ me, id }: { me: Me; id: string }) {
+export function Source({ me, id, revision = false }: { me: Me; id: string; revision?: boolean }) {
   const path = "/sources/" + id;
   const { value: source, setValue, ...state } = useResource<Note & { digest: Digest }>(path, me.id);
   const { busy, run, error } = useAction();
-  const processing = source?.job?.status === "queued" || source?.job?.status === "running";
+  const [highlight, setHighlight] = useState<{ ordinal: number; start: number; end: number } | null>(null);
+  const quotation = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (highlight) quotation.current?.scrollIntoView({ block: "center" });
+  }, [highlight]);
+  const processing = !(revision && source?.digest.brief) &&
+    (source?.job?.status === "queued" || source?.job?.status === "running");
   useEffect(() => {
     if (!processing) return;
     let current = true;
@@ -104,7 +110,7 @@ export function Source({ me, id }: { me: Me; id: string }) {
   }, [me.id, path, processing, setValue]);
   const passageCount = source?.chunks?.length || (source?.passage ? 1 : 0);
   useEffect(() => {
-    if (!passageCount) return;
+    if (revision || !passageCount) return;
     function openPassage() {
       const hash = window.location.hash.slice(1);
       if (!/^passage-\d+$/.test(hash)) return;
@@ -112,15 +118,20 @@ export function Source({ me, id }: { me: Me; id: string }) {
       const original = passage?.closest("details");
       if (passage && original) {
         original.open = true;
+        const range = new URLSearchParams(window.location.search).get("highlight")?.match(/^(\d+)-(\d+)-(\d+)$/);
+        setHighlight(range && hash === "passage-" + range[1] ?
+          { ordinal: Number(range[1]), start: Number(range[2]), end: Number(range[3]) } : null);
         passage.scrollIntoView();
       }
     }
     openPassage();
     window.addEventListener("hashchange", openPassage);
     return () => window.removeEventListener("hashchange", openPassage);
-  }, [id, passageCount]);
+  }, [id, passageCount, revision]);
   if (!source || source.id !== id) return <Waiting {...state} />;
   const hasDigest = Boolean(source.digest.brief);
+  if (revision && hasDigest) return <ReadingReview key={id} digest={source.digest} me={me}
+    onSave={async review => setValue({ ...source, digest: { ...source.digest, review } })} />;
   const failed = source.job?.status === "failed" || source.job?.status === "cancelled";
   const original = source.final_url ?? (source.kind === "url" ? source.location : null);
   return <article className="reading-article source-digest">
@@ -132,7 +143,7 @@ export function Source({ me, id }: { me: Me; id: string }) {
       <h1>{source.title}</h1>
     </header>
     {hasDigest && <div className="reading-actions digest-actions">
-      <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> Open revision notes</Action>
+      <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> {source.digest.questions.length ? "Start Active Recall" : "Open revision notes"}</Action>
       <Action variant="secondary" href={"/graph?source=" + id}><Network size={17} aria-hidden /> Explore connections</Action>
       {source.digest.review.due_at && <Link className="scheduled-source" href={calendarHref(source.digest.review.due_at, me)}>
         Review scheduled for {date(source.digest.review.due_at, me)}
@@ -156,8 +167,17 @@ export function Source({ me, id }: { me: Me; id: string }) {
     {(!!source.chunks?.length || !!source.passage) &&
       <details className="reading-original" id="original-text">
         <summary>{source.kind === "url" ? "Saved article text" : "Original text"}</summary>
-        <div className="original-copy">{source.chunks?.length ? source.chunks.map((chunk) =>
-          <p id={"passage-" + chunk.ordinal} key={chunk.ordinal}>{chunk.passage}</p>) : <p id="passage-0">{source.passage}</p>}</div>
+        <div className="original-copy">{source.chunks?.length ? source.chunks.map((chunk) => {
+          // Stored offsets count Unicode code points, including non-BMP characters.
+          const chars = highlight?.ordinal === chunk.ordinal ? Array.from(chunk.passage) : null;
+          return <p id={"passage-" + chunk.ordinal} key={chunk.ordinal}>
+            {highlight && chars && highlight.start < highlight.end && highlight.end <= chars.length ? <>
+              {chars.slice(0, highlight.start).join("")}
+              <mark ref={quotation}>{chars.slice(highlight.start, highlight.end).join("")}</mark>
+              {chars.slice(highlight.end).join("")}
+            </> : chunk.passage}
+          </p>;
+        }) : <p id="passage-0">{source.passage}</p>}</div>
       </details>}
   </article>;
 }
@@ -171,7 +191,7 @@ export function Library({ me }: { me: Me }) {
     <LibrarySearch me={me} onQuery={setSearching} />
     {!searching && (!notes ? <Waiting {...state} /> : !notes.length && !page ? <section className="reading-empty">
       <span className="reading-icon"><BookOpen size={26} aria-hidden /></span>
-      <h2>œYour library is empty</h2>
+      <h2>Your library is empty</h2>
       <p>Start with an article, text, or PDF.</p>
       <Action href="/knowledge/new">Add source</Action>
     </section> : <section className="reading-card library-list" aria-label="Saved sources">

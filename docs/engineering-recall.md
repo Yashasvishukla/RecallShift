@@ -1,6 +1,6 @@
 # Ingestion, graph evidence, and revision
 
-The reading workspace tracks review dates at source level and stores digests and revision notes separately from practice attempts. Its graph uses passages indexed during ingestion and assembles a bounded set of evidence-backed relationships when opened. See the [development guide](development.md#digests-graph-and-revision) for the active workflow and the proposed midnight batch job.
+The reading workspace tracks review dates at source level and stores digests and revision notes separately from practice attempts. Its graph uses passages indexed during ingestion and assembles a bounded set of evidence-backed relationships when opened. See the [development guide](development.md#digests-graph-and-revision) for the active workflow and the hourly comparison inbox.
 
 ## Earlier question-based workflow
 

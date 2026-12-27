@@ -11,6 +11,7 @@ const fixed = [
   "/connections",
   "/connections/new",
   "/graph",
+  "/insights",
   "/calendar",
   "/settings",
   "/onboarding",
@@ -27,7 +28,7 @@ export default async function Page({
   searchParams,
 }: {
   params: Promise<{ segments: string[] }>;
-  searchParams: Promise<{ source?: string | string[]; day?: string | string[] }>;
+  searchParams: Promise<{ source?: string | string[]; day?: string | string[]; topic?: string | string[] }>;
 }) {
   const path = "/" + (await params).segments.join("/");
   if (!fixed.includes(path) && !record.test(path)) notFound();
@@ -38,5 +39,6 @@ export default async function Page({
     Number(query.day.slice(0, 4)) <= 9996 ? new Date(query.day + "T12:00:00Z") : null;
   const day = date && Number.isFinite(+date) && date.toISOString().slice(0, 10) === query.day ? query.day : undefined;
   const focus = typeof source === "string" && sourceId.test(source) ? source : undefined;
-  return <Workspace key={path} path={path} focus={focus} day={day} />;
+  const topic = path === "/graph" && !focus && typeof query.topic === "string" ? query.topic : undefined;
+  return <Workspace key={path} path={path} focus={focus} day={day} topic={topic} />;
 }

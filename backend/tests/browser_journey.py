@@ -67,7 +67,12 @@ with sync_playwright() as playwright:
     page.get_by_label("Article URL").fill(ARTICLE)
     expect(page.get_by_label("Title", exact=True)).to_have_count(0)
     button("Create digest").click()
+    expect(button("Show answer")).to_be_visible(timeout=65_000)
+    expect(page.locator(".reading-document")).to_have_count(0)
+    button("Read notes").click()
     expect(page.get_by_role("heading", name="In brief")).to_be_visible(timeout=65_000)
+    link("Open digest").click()
+    expect(page.locator(".scheduled-source")).to_be_visible()
     article_path = page.url
     article_title = page.get_by_role("heading", level=1).inner_text()
     article_calendar = page.locator(".scheduled-source").get_attribute("href")
@@ -76,7 +81,7 @@ with sync_playwright() as playwright:
     expect(page.get_by_role("link", name=re.compile(r"^Passage \d+$"))).to_have_count(0)
     screenshot("digest")
     layout()
-    link("Open revision notes").click()
+    link("Start Active Recall").click()
     expect_revision(article_brief)
 
     def import_design(title, passage):
@@ -85,6 +90,7 @@ with sync_playwright() as playwright:
         page.get_by_label("Title", exact=True).fill(title)
         page.get_by_label("Source text", exact=True).fill(passage)
         button("Create digest").click()
+        button("Read notes").click()
         expect(page.get_by_role("heading", name="In brief")).to_be_visible()
 
     import_design("Chat presence", "Redis stores online sessions in a hash. Each key expires after 60 seconds.")
@@ -94,8 +100,8 @@ with sync_playwright() as playwright:
     expect(page.get_by_role("region", name="Source comparison").get_by_role("heading", level=2)).to_be_visible(timeout=180_000)
     expect(page.get_by_role("region", name="Source comparison").get_by_role("link", name="Chat presence", exact=True).first).to_be_visible()
     expect(page.get_by_role("region", name="Related sources")).to_have_count(0)
-    expect(page.locator(".graph-evidence-source")).to_have_count(4)
-    expect(page.get_by_role("heading", name="TTL", exact=True)).to_be_visible()
+    expect(page.locator(".graph-case")).to_have_count(2)
+    expect(page.locator(".graph-setting summary").filter(has_text="Time to live")).to_be_visible()
     context = page.locator(".graph-source-context").first
     context.locator("summary").click()
     expect(context.locator("blockquote")).to_be_visible()
@@ -114,8 +120,8 @@ with sync_playwright() as playwright:
     page.set_viewport_size({"width": 1440, "height": 950})
     button("Compare").click()
     expect(page.locator(".graph-map")).to_have_count(0)
-    link("Explore this connected reading").click()
-    expect(page.locator(".graph-evidence-source").last.get_by_role("link", name="Seat reservations")).to_be_visible()
+    link("Explore connections from Chat presence").click()
+    expect(page.locator(".graph-case").last.get_by_role("link", name="Seat reservations")).to_be_visible()
 
     if os.getenv("RECALLSHIFT_TEST_LIVE_FORMATTER") == "1":
         page.goto(URL + "/settings")
@@ -128,7 +134,7 @@ with sync_playwright() as playwright:
         formatted = generation.value.json()
         expect(page.locator(".reading-takeaway .source-quote")).to_have_text(formatted["takeaway"])
         formatted_brief = page.locator(".reading-document").inner_text()
-        link("Open revision notes").click()
+        link("Start Active Recall").click()
         expect_revision(formatted_brief)
         screenshot("provider-revision")
         page.goto(URL + "/settings")
