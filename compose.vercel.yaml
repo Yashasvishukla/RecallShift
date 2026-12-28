@@ -1,0 +1,8 @@
+# Use with compose.yaml on the backend host, not on Vercel.
+# A TLS reverse proxy on the host should forward to 127.0.0.1:8147.
+services:
+  api:
+    ports:
+      - "127.0.0.1:8147:8147"
+    environment:
+      COOKIE_SECURE: "true"

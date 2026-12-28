@@ -42,6 +42,10 @@ To switch models later, change only `OPENROUTER_MODEL` to another named `:free` 
 
 Run `docker compose down` to stop the app. Data persists in a Docker volume. If port 3000 is in use, set `RECALLSHIFT_PORT` in `.env` before starting.
 
+## Deploy on Vercel
+
+For the monorepo deployment, see [Vercel deployment instructions](docs/vercel-deployment.md). The web service runs on Vercel; API, database and background workers run on a backend host.
+
 ## Documentation
 
 - [Two-design comparison and evaluation](docs/RecallShift_Graph_Audit.md)
