@@ -1,0 +1,110 @@
+/* RecallShift's live theme. Keep legacy wireframe styles and component behavior intact. */
+.live-shell {
+  --ink: #181b23;
+  --muted: #626975;
+  --green: #0668d9;
+  --wash: #f5f6f9;
+  --line: #e2e5eb;
+  --paper: #fff;
+  --tint: #e7f1ff;
+  --radius: 1.4rem;
+  --sidebar-width: 15rem;
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  letter-spacing: -.012em;
+}
+.live-shell h1 { font-size: clamp(2rem, 3.2vw, 2.75rem); font-weight: 700; letter-spacing: -.045em; }
+.live-shell h2 { letter-spacing: -.025em; }
+.live-shell .reading-heading h1 { max-width: none; }
+.live-shell .live-brand-mark { background: url("./icon.svg") center / contain no-repeat; }
+.live-shell .live-bar { background: #f5f6f9ed; backdrop-filter: blur(16px); }
+.live-shell .live-nav a[aria-current], .live-shell .live-settings[aria-current] {
+  color: #075dbf; background: var(--tint);
+}
+.live-shell .live-add, .live-shell .button.primary { background: #0668d9; color: #fff; }
+.live-shell .live-add:hover, .live-shell .button.primary:hover:enabled { background: #0757b5; }
+.live-shell .button, .live-shell .live-add { border-radius: 99px; }
+.live-shell .button.secondary:hover:enabled { background: #edf2fa; }
+.live-shell .reading-card, .live-shell .reading-empty, .live-shell .panel,
+.live-shell .reading-document, .live-shell .reading-takeaway {
+  border-radius: var(--radius);
+  box-shadow: 0 3px 9px #1b315006, 0 1px 2px #16223e04;
+}
+.live-shell .reading-takeaway { background: #eef5ff; border-color: #dce9fd; }
+.live-shell .reading-takeaway h2 { color: var(--green); }
+.live-shell .reading-icon { border-radius: .85rem; }
+.live-shell .library-row, .live-shell .reading-queue-list button { transition: background-color 140ms; }
+.live-shell .library-row:hover { background: #f8faff; border-radius: .6rem; }
+.live-shell .reading-queue-list button[aria-current], .live-shell .reading-queue-list button:hover { color: #075dbf; }
+.live-shell .reading-heading, .live-shell .titleblock { margin-bottom: 1.4rem; }
+.live-search {
+  display: inline-flex; align-items: center; gap: .5rem; min-height: 2.75rem;
+  padding: 0 .8rem; border: 1px solid var(--line); border-radius: 99px;
+  color: var(--muted); background: white; font-size: .875rem; white-space: nowrap;
+}
+.live-search:hover { background: #edf2fa; text-decoration: none; }
+.live-search kbd { font: inherit; font-size: .75rem; background: var(--wash); border-radius: .35rem; padding: .15rem .35rem; color: var(--muted); }
+.today-overview { display: grid; gap: 1rem; margin-bottom: 1.5rem; }
+.today-hero {
+  background: linear-gradient(90deg, #e6f0fffa 0%, #e6f0ffe0 42%, #e6f0ff22 100%), url("/recallshift-lake.webp") center / cover;
+  border-radius: 1.6rem; padding: clamp(1.5rem, 4vw, 3rem); color: #15223c;
+  min-height: 16rem; display: flex; flex-direction: column; justify-content: center;
+}
+.today-hero > p { font-size: .92rem; font-weight: 600; color: #284d86; margin-bottom: .65rem; }
+.today-hero h2 { font-size: clamp(1.75rem, 3.2vw, 2.8rem); max-width: 24ch; overflow-wrap: anywhere; line-height: 1.15; }
+.today-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: 1.5rem; }
+.today-actions .button { display: inline-flex; gap: .45rem; align-items: center; }
+.today-actions .primary { background: #182742 !important; }
+.today-actions .primary:hover { background: #304466 !important; }
+.today-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+.today-stats > div + div { border-inline-start: 1px solid var(--line); padding-inline-start: 1rem; }
+.today-stats dt { color: var(--muted); font-size: .9rem; }
+.today-stats dd { font-size: clamp(1.2rem, 2.1vw, 1.65rem); font-weight: 650; margin-top: .3rem; overflow-wrap: anywhere; }
+#today-reading { scroll-margin-top: 6rem; }
+
+@media (min-width: 64rem) {
+  .live-shell:not(.live-auth) { padding-inline-start: var(--sidebar-width); }
+  .live-shell:not(.live-auth) .live-bar { border-bottom: 0; }
+  .live-shell:not(.live-auth) .live-bar-inner { display: flex; justify-content: flex-end; min-height: 5.2rem; padding-inline: clamp(1.5rem, 3vw, 3rem); }
+  .live-shell:not(.live-auth) .live-brand { position: fixed; inset: 2rem auto auto 1.55rem; z-index: 2; font-size: 1.35rem; }
+  /* Backdrop-filter creates a fixed-position containing block: keep the header transparent here. */
+  .live-shell:not(.live-auth) .live-bar { backdrop-filter: none; }
+  .live-shell:not(.live-auth) .live-nav {
+    position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); background: #fcfcfe;
+    border-inline-end: 1px solid var(--line); padding: 6.5rem 1rem 1rem;
+    flex-direction: column; align-items: stretch; gap: .3rem; overflow: auto;
+  }
+  .live-shell:not(.live-auth) .live-nav a { justify-content: flex-start; min-height: 2.85rem; gap: .8rem; border-radius: .8rem; font-size: .96rem; padding-inline: .85rem; }
+  .live-shell:not(.live-auth) .live-main { width: min(100%, 82rem); padding: .5rem clamp(1.5rem, 3vw, 3rem) 4rem; }
+  .live-shell:not(.live-auth) .live-tools { gap: .7rem; }
+  .live-shell .live-settings { background: white; border: 1px solid var(--line); border-radius: 50%; }
+  .live-shell .live-settings[aria-current] { background: var(--tint); }
+}
+@media (max-width: 63.999rem) {
+  .live-shell:not(.live-auth) .live-bar-inner { grid-template-columns: minmax(0, 1fr) auto; gap: 0 .5rem; padding-top: .45rem; }
+  .live-shell:not(.live-auth) .live-tools { grid-area: 1 / 2; }
+  .live-shell:not(.live-auth) .live-nav { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); padding-block: .35rem .55rem; }
+  .live-shell .live-nav a { min-width: 0; padding: .35rem .15rem; }
+  .live-search span, .live-search kbd { display: none; }
+  .live-search { width: 2.75rem; justify-content: center; padding: 0; }
+  .live-shell .live-add { width: 2.75rem; padding: 0; }
+  .live-shell .live-add span { display: none; }
+}
+@media (max-width: 35rem) {
+  .live-shell .live-nav a { flex-direction: column; gap: .1rem; font-size: .78rem; }
+  .live-shell .live-nav a svg { width: 1rem; }
+  .live-shell .live-tools { gap: .15rem; }
+  .live-search { width: 2.5rem; border: 0; background: transparent; }
+  .today-hero { background-image: linear-gradient(90deg, #e6f0fff7, #e6f0ffb8), url("/recallshift-lake.webp"); }
+  .today-stats { grid-template-columns: 1fr 1fr; }
+  .today-stats > div:last-child { grid-column: 1 / -1; border-inline-start: 0; padding-inline-start: 0; border-top: 1px solid var(--line); padding-top: .8rem; }
+}
+@media (max-width: 23rem) {
+  .live-shell .live-brand { font-size: 1rem; }
+  .live-shell .live-nav a { font-size: .72rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-shell *, .live-shell *::before, .live-shell *::after { transition: none !important; }
+}
+@media (forced-colors: active) {
+  .today-hero { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
+}

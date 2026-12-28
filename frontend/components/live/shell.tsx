@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { AudioLines, BookOpen, CalendarDays, Layers3, Network, Plus, Settings } from "lucide-react";
+import { BookOpen, CalendarDays, House, Layers3, Network, Plus, Search, Settings } from "lucide-react";
 import { ComparisonBell } from "./insights";
 
 const destinations = [
+  { path: "/dashboard", label: "Today", icon: House },
   { path: "/knowledge", label: "Library", icon: BookOpen },
   { path: "/revision", label: "Revision", icon: Layers3 },
   { path: "/calendar", label: "Calendar", icon: CalendarDays },
@@ -30,21 +31,26 @@ export function LiveShell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", shortcut);
   }, [auth, path, router]);
 
-  const current = path.startsWith("/sources/") || path === "/knowledge" ? "/knowledge"
+  const current = path === "/dashboard" ? "/dashboard" : path.startsWith("/sources/") || path === "/knowledge" ? "/knowledge"
     : path === "/revision/compare" ? "/insights"
-    : path.startsWith("/revision") || path === "/dashboard" ? "/revision"
+    : path.startsWith("/revision") ? "/revision"
     : path === "/graph" || path === "/calendar" ? path : "";
   return <div className={"live-shell" + (auth ? " live-auth" : "")}>
     <a className="skip" href="#main">Skip to content</a>
     <header className="live-bar">
       <div className="live-bar-inner">
-        <Link href="/dashboard" className="live-brand"><span><AudioLines size={21} aria-hidden /></span>RecallShift</Link>
+        <Link href="/dashboard" className="live-brand"><span aria-hidden="true" className="live-brand-mark" />RecallShift</Link>
         {!auth && <>
           <nav className="live-nav" aria-label="Workspace">
             {destinations.map(({ path, label, icon: Icon }) => <Link href={path} key={path}
               aria-current={path === current ? "page" : undefined}><Icon size={18} aria-hidden />{label}</Link>)}
           </nav>
           <div className="live-tools">
+            <Link href="/knowledge" className="live-search" aria-label="Search library" onClick={(event) => {
+              if (path === "/knowledge" && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+                event.preventDefault(); document.getElementById("library-query")?.focus();
+              }
+            }}><Search size={18} aria-hidden /><span>Search library</span><kbd>⌘ K</kbd></Link>
             <ComparisonBell current={path === "/insights" || path === "/revision/compare"} />
             <Link className="live-settings" href="/settings" aria-label="Settings" aria-current={path === "/settings" ? "page" : undefined}>
               <Settings size={20} aria-hidden />

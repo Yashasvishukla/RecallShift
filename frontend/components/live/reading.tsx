@@ -243,7 +243,7 @@ export function ReadingReview({ digest, me, inQueue = false, onSave }: {
   </article>;
 }
 
-export function ReadingQueue({ me }: { me: Me }) {
+export function ReadingQueue({ me, dashboard = false }: { me: Me; dashboard?: boolean }) {
   const { value: queue, setValue, ...state } = useResource<Queue>("/reading/queue", me.id);
   const [selection, select] = useState<string | null>(null);
   const [announcement, announce] = useState("");
@@ -267,16 +267,32 @@ export function ReadingQueue({ me }: { me: Me }) {
   }
   return <>
     <div className="revision-heading">
-      <PageHeading title="Revision" id="reading-queue-heading">
+      <PageHeading title={dashboard ? "Today" : "Revision"} id="reading-queue-heading">
         {queue?.due_count ? queue.due_count + (queue.due_count === 1 ? " source to review" : " sources to review") : undefined}
       </PageHeading>
       <div className="reading-actions">
         <Action href="/calendar" variant="secondary"><CalendarDays size={17} aria-hidden /> Open calendar</Action>
       </div>
     </div>
+    {dashboard && queue && <section className="today-overview" aria-label="Today’s review">
+      <div className="today-hero">
+        <p>{active ? "Ready to review" : queue.source_count ? "All caught up" : "Your reading workspace"}</p>
+        <h2>{active ? active.title : queue.source_count ? "Make time for what matters." : "Make knowledge stay."}</h2>
+        <div className="today-actions">
+          {active ? <a className="button primary" href="#today-reading">Continue revision <ChevronRight size={16} aria-hidden /></a>
+            : <Action href={queue.source_count ? "/knowledge" : "/knowledge/new"}>{queue.source_count ? "Browse library" : "Add your first source"}</Action>}
+          <Action href="/calendar" variant="secondary">View schedule</Action>
+        </div>
+      </div>
+      <dl className="today-stats reading-card">
+        <div><dt>Due for review</dt><dd>{queue.due_count}</dd></div>
+        <div><dt>Saved sources</dt><dd>{queue.source_count}</dd></div>
+        <div><dt>Next review</dt><dd>{queue.next_due ? date(queue.next_due, me) : "Not scheduled"}</dd></div>
+      </dl>
+    </section>}
     <div className="sr-only" role="status">{announcement}</div>
     {!queue ? <Waiting {...state} /> : active ? <div className="reading-queue-layout">
-      <div className="reading-queue-content">
+      <div className="reading-queue-content" id="today-reading">
         <QueuedReading me={me} id={active.id} key={active.id} onRead={async () => {
           announce(active.title + " marked reviewed.");
           try {

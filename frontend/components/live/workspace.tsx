@@ -129,7 +129,7 @@ function Private({ path, focus, day, topic }: WorkspaceLocation) {
     return <History id={path.split("/")[3]} me={me} />;
   if (path === "/settings" || path === "/onboarding")
     return <Settings me={me} onboard={path === "/onboarding"} onSaved={saveMe} />;
-  return <ReadingQueue me={me} />;
+  return <ReadingQueue me={me} dashboard={path === "/dashboard"} />;
 }
 
 export function Workspace(location: WorkspaceLocation) {
