@@ -230,6 +230,7 @@ function Connections({ data, refresh }: { data: Graph; refresh: () => void }) {
         <button type="button" onClick={() => setView("compare")} aria-pressed={view === "compare"}><Columns3 size={17} aria-hidden /> Compare</button>
         <button type="button" onClick={() => setView("map")} aria-pressed={view === "map"}><Network size={17} aria-hidden /> Map</button>
       </div>
+      <Link className="evidence-link" href={"/revision/compare?source="+data.source.id+"&peer="+active.source.id}>Compare this pair <ArrowRight size={15}/></Link>
       {data.indexing && <span role="status">Checking more readings…</span>}
     </div>
     <div className={"graph-result" + (view === "compare" && showPeers ? " graph-compare-layout" : "")}>
@@ -338,7 +339,7 @@ export function SourceGraph({ me, focus, topic }: { me: Me; focus?: string; topi
       <div>
         <span><GitCompareArrows size={17} aria-hidden /> Design reference</span>
         <h1>Knowledge graph</h1>
-        <p>See how each design uses a technology, with the reasoning and settings from your readings.</p>
+        <p>Explore the decisions that connect your readings.</p>
       </div>
       <GraphPicker me={me} focus={focus} topic={topic} source={data?.source} />
     </header>

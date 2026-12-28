@@ -34,7 +34,7 @@ export function Capture({ me }: { me: Me }) {
   const [kind, setKind] = useState<SourceKind>("url");
   const { busy, run, error } = useAction();
   return <>
-    <PageHeading title="Add a source">Finished reading? Start Active Recall, then check your answers against the saved text.</PageHeading>
+    <PageHeading title="Add a source">Save a reading now. Review it when you’re ready.</PageHeading>
     <div className="capture-card reading-card">
       <div className="capture-tabs" aria-label="Source type" role="group">
         {formats.map(({ value, label, icon: Icon }) => <button type="button" key={value} disabled={busy}
@@ -56,7 +56,7 @@ export function Capture({ me }: { me: Me }) {
             ...(file instanceof File && { filename: file.name, content: await readPdf(file) }),
           };
           const result = await api<{ id: string }>("/sources", "POST", input, me.id);
-          location.assign("/revision/read/" + result.id);
+          location.assign("/sources/" + result.id);
         });
       }}>
         {kind === "url" ? <>
@@ -144,6 +144,7 @@ export function Source({ me, id, revision = false }: { me: Me; id: string; revis
     </header>
     {hasDigest && <div className="reading-actions digest-actions">
       <Action href={"/revision/read/" + id}><BookOpen size={17} aria-hidden /> {source.digest.questions.length ? "Start Active Recall" : "Open revision notes"}</Action>
+      <Action variant="secondary" href={"/revision/compare?source=" + id}>Compare designs</Action>
       <Action variant="secondary" href={"/graph?source=" + id}><Network size={17} aria-hidden /> Explore connections</Action>
       {source.digest.review.due_at && <Link className="scheduled-source" href={calendarHref(source.digest.review.due_at, me)}>
         Review scheduled for {date(source.digest.review.due_at, me)}

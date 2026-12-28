@@ -94,9 +94,9 @@ function History({ me, id }: { me: Me; id?: string }) {
   );
 }
 
-type WorkspaceLocation = { path: string; focus?: string; day?: string; topic?: string };
+type WorkspaceLocation = { path: string; focus?: string; peer?: string; day?: string; topic?: string };
 
-function Private({ path, focus, day, topic }: WorkspaceLocation) {
+function Private({ path, focus, peer, day, topic }: WorkspaceLocation) {
   const { value: me, setValue: saveMe, ...state } = useResource<Me>("/me");
   useEffect(() => {
     const changed = (e: StorageEvent) => {
@@ -123,7 +123,7 @@ function Private({ path, focus, day, topic }: WorkspaceLocation) {
   if (path.startsWith("/connections/")) return <ConnectionDetail id={path.split("/")[2]} me={me} />;
   if (path.startsWith("/sources/"))
     return <Source id={path.split("/")[2]} me={me} />;
-  if (path === "/revision/compare") return <KnowledgeComparison me={me} focus={focus} />;
+  if (path === "/revision/compare") return <KnowledgeComparison me={me} focus={focus} peer={peer} />;
   if (path.startsWith("/revision/read/")) return <Source id={path.split("/")[3]} me={me} revision />;
   if (path === "/revision/history" || path.endsWith("/results"))
     return <History id={path.split("/")[3]} me={me} />;

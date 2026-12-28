@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { BookOpen, CalendarDays, House, Layers3, Network, Plus, Search, Settings } from "lucide-react";
+import { BookOpen, CalendarDays, Columns2, House, Layers3, Network, Plus, Search, Settings } from "lucide-react";
 import { ComparisonBell } from "./insights";
 
 const destinations = [
@@ -11,6 +11,7 @@ const destinations = [
   { path: "/knowledge", label: "Library", icon: BookOpen },
   { path: "/revision", label: "Revision", icon: Layers3 },
   { path: "/calendar", label: "Calendar", icon: CalendarDays },
+  { path: "/revision/compare", label: "Compare", icon: Columns2 },
   { path: "/graph", label: "Graph", icon: Network },
 ];
 
@@ -32,7 +33,7 @@ export function LiveShell({ children }: { children: React.ReactNode }) {
   }, [auth, path, router]);
 
   const current = path === "/dashboard" ? "/dashboard" : path.startsWith("/sources/") || path === "/knowledge" ? "/knowledge"
-    : path === "/revision/compare" ? "/insights"
+    : path === "/revision/compare" ? path
     : path.startsWith("/revision") ? "/revision"
     : path === "/graph" || path === "/calendar" ? path : "";
   return <div className={"live-shell" + (auth ? " live-auth" : "")}>
@@ -51,7 +52,7 @@ export function LiveShell({ children }: { children: React.ReactNode }) {
                 event.preventDefault(); document.getElementById("library-query")?.focus();
               }
             }}><Search size={18} aria-hidden /><span>Search library</span><kbd>⌘ K</kbd></Link>
-            <ComparisonBell current={path === "/insights" || path === "/revision/compare"} />
+            <ComparisonBell current={path === "/insights"} />
             <Link className="live-settings" href="/settings" aria-label="Settings" aria-current={path === "/settings" ? "page" : undefined}>
               <Settings size={20} aria-hidden />
             </Link>

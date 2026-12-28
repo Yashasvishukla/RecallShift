@@ -67,11 +67,8 @@ with sync_playwright() as playwright:
     page.get_by_label("Article URL").fill(ARTICLE)
     expect(page.get_by_label("Title", exact=True)).to_have_count(0)
     button("Create digest").click()
-    expect(button("Show answer")).to_be_visible(timeout=65_000)
-    expect(page.locator(".reading-document")).to_have_count(0)
-    button("Read notes").click()
     expect(page.get_by_role("heading", name="In brief")).to_be_visible(timeout=65_000)
-    link("Open digest").click()
+    expect(page.locator(".reading-recall")).to_have_count(0)
     expect(page.locator(".scheduled-source")).to_be_visible()
     article_path = page.url
     article_title = page.get_by_role("heading", level=1).inner_text()
@@ -90,7 +87,7 @@ with sync_playwright() as playwright:
         page.get_by_label("Title", exact=True).fill(title)
         page.get_by_label("Source text", exact=True).fill(passage)
         button("Create digest").click()
-        button("Read notes").click()
+        expect(page.locator(".reading-recall")).to_have_count(0)
         expect(page.get_by_role("heading", name="In brief")).to_be_visible()
 
     import_design("Chat presence", "Redis stores online sessions in a hash. Each key expires after 60 seconds.")

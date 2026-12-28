@@ -24,7 +24,7 @@ def choice_label(facet, choice):
     return "0 milliseconds"
 
 
-def comparisons(db, owner, ids, *, topics=None):
+def comparisons(db, owner, ids, *, topics=None, include_gaps=False):
     """One vote per reading per dimension. Never pick the majority *within* a reading.
 
     For an inbox page, restrict membership to the exact snapshot of each topic
@@ -55,6 +55,8 @@ def comparisons(db, owner, ids, *, topics=None):
             continue
         key = topic, facet
         if row["conflicting"]:
+            if include_gaps:
+                grouped.setdefault(key, defaultdict(list))
             conflicts[key].append(source)
         elif row["quote"].strip():
             citation = {k: row[k] for k in ("source_id", "ordinal", "page", "quote", "start_pos", "end_pos")}
@@ -65,7 +67,7 @@ def comparisons(db, owner, ids, *, topics=None):
     points = []
     for (topic, facet), choices in grouped.items():
         coverage = sum(map(len, choices.values()))
-        if coverage < 2:
+        if coverage < 2 and not include_gaps:
             continue
         groups = [{"value": choice_label(facet, value), "evidence": evidence}
                   for value, evidence in sorted(choices.items(), key=lambda pair: (-len(pair[1]), pair[0]))]

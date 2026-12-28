@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from .auth import DB, User
 from .comparison_summary import best_pair, comparisons
+from .design_pair import design_pair
 from .design_comparisons import ALIASES, INBOUND, OUTBOUND, TRANSPORT, TTL, one_choice, ttl_value
 from .evidence import complete_spans, complete_statements
 from .extraction import reserve_generation
@@ -438,6 +439,12 @@ def selected_sources(db, user, ids):
             WHERE owner=%s AND source_id=ANY(%s::uuid[]) AND design_backfill LIMIT 1""", (user, ids)).fetchone():
         raise HTTPException(409, "A selected reading is still being checked for conflicting choices. Try again shortly.")
     return [by_id[source_id] for source_id in ids]
+
+
+@router.get("/designs")
+def compare_designs(left: UUID, right: UUID, user: User, db: DB):
+    sources = selected_sources(db, user, [left, right])
+    return design_pair(db, user, sources)
 
 
 @router.post("/summary")

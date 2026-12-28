@@ -1,0 +1,908 @@
+.live-shell {
+  --ink: #1b2126;
+  --muted: #59656c;
+  --green: #096f56;
+  --wash: #f8f9fa;
+  --line: #e2e7e8;
+  --tint: #e2f3ed;
+  --shadow: 0 2px 8px #133b3006, 0 1px 2px #102b2404;
+  --jade: #08785b;
+  --violet: #7054bf;
+  --soft: #f6f8f8;
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial,
+    sans-serif;
+}
+.live-shell .live-bar {
+  background: #fff;
+}
+@supports (backdrop-filter: blur(18px)) {
+  .live-shell .live-bar {
+    background: #ffffffeb;
+    backdrop-filter: blur(18px) saturate(155%);
+  }
+}
+.live-bar-inner {
+  grid-template-columns: auto 1fr auto;
+}
+.live-nav {
+  justify-content: center;
+}
+.live-shell .live-nav a[aria-current],
+.live-shell .live-settings[aria-current] {
+  color: #065941;
+  background: var(--tint);
+}
+.live-nav a,
+.live-brand,
+.live-add,
+.live-shell .button {
+  letter-spacing: -0.015em;
+}
+.live-shell .live-brand span,
+.live-shell .live-add,
+.live-shell .button.primary {
+  background: linear-gradient(140deg, #138768, #06664e);
+  color: white;
+}
+.live-shell .live-add:hover,
+.live-shell .button.primary:hover {
+  background: #055540;
+}
+.live-shell .button,
+.live-shell .live-add,
+.live-shell .live-nav a {
+  border-radius: 2rem;
+}
+.live-shell .reading-heading h1,
+.live-shell .graph-hero h1,
+.comparehead h1 {
+  font-size: clamp(2rem, 3.3vw, 2.75rem);
+  letter-spacing: -0.047em;
+  line-height: 1.1;
+  max-width: none;
+}
+.live-shell .reading-card,
+.live-shell .reading-document,
+.live-shell .graph-reference,
+.matrix {
+  box-shadow: var(--shadow);
+  border: 1px solid var(--line);
+  border-radius: 1.28rem;
+  background: white;
+}
+.live-shell .reading-takeaway,
+.live-shell .reading-document .reading-takeaway {
+  background: linear-gradient(125deg, #e8f7f1, #f3f9f8);
+  border-color: #daebe5;
+}
+.live-shell .reading-takeaway h2,
+.live-shell .evidence-link,
+.live-shell .text-action,
+.live-shell .graph-picker .text-action {
+  color: var(--green);
+}
+.live-shell .graph-hero {
+  background: linear-gradient(115deg, #e2f4ee, #eef1fc);
+  padding: clamp(1.25rem, 3vw, 2.4rem);
+  border-radius: 1.4rem;
+}
+.live-shell .graph-hero :is(h1, label, p) {
+  color: var(--ink);
+}
+.live-shell .graph-hero > div > span {
+  color: var(--green);
+}
+.live-shell .graph-controls {
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+.live-shell .capture-card,
+.live-shell .reading-article {
+  max-width: 52rem;
+  margin-inline: auto;
+}
+.live-main:has(.capture-card) > .reading-heading {
+  max-width: 52rem;
+  margin-inline: auto;
+}
+.live-shell .capture-tabs {
+  background: #edf1f2;
+  padding: 0.25rem;
+  border-radius: 1rem;
+  gap: 0.25rem;
+}
+.live-shell .capture-tabs button[aria-pressed="true"] {
+  background: white;
+  color: var(--green);
+  box-shadow: 0 1px 4px #23394320;
+  border-color: transparent;
+}
+.live-shell :where(a, button, .picker) {
+  transition:
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+.live-shell .reading-actions {
+  flex-wrap: wrap;
+}
+.systems,
+.matrixline > *,
+.system,
+.cell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.views,
+.viewbar,
+.sectionhead,
+.sectionhead button,
+.comparehead,
+.picktitle,
+.swap,
+.sysname,
+.matrixline h3,
+.citation,
+.techmark,
+.count,
+.appicon {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.comparehead,
+.sectionhead,
+.viewbar {
+  justify-content: space-between;
+}
+.comparehead button {
+  font-size: 0.88rem;
+  min-height: 44px;
+}
+.sysname i {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex: none;
+  border-radius: 50%;
+  background: var(--jade);
+}
+.comparehead {
+  gap: 1rem;
+  margin-bottom: 1.6rem;
+}
+.comparehead .button {
+  gap: 0.45rem;
+  flex: none;
+}
+.comparehead .wide {
+  margin-left: -0.2rem;
+}
+.systems .pickers {
+  display: grid;
+  position: relative;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.2rem;
+}
+.picker {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 1.3rem;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: clamp(10.5rem, 13vw, 12.25rem);
+  padding: 1.65rem clamp(1.45rem, 2.2vw, 2.2rem);
+  background: #dcf4ee;
+  color: #123b35;
+}
+.picker.violet {
+  background: #efedff;
+  color: #302957;
+  padding-left: clamp(2rem, 2.6vw, 2.6rem);
+}
+.picker {
+  cursor: pointer;
+}
+.picker:hover {
+  box-shadow: 0 5px 16px #1a304118;
+  transform: translateY(-1px);
+}
+.picker:focus-within {
+  outline: 3px solid #4273c2;
+  outline-offset: 3px;
+}
+.picker select {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  appearance: none;
+}
+.landscape {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  z-index: -1;
+}
+.appicon {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 0.86rem;
+  color: white;
+  justify-content: center;
+  background: linear-gradient(145deg, #32b995, #037457);
+  box-shadow:
+    inset 0 1px 1px #fff8,
+    0 3px 7px #153f3226;
+}
+.violet .appicon {
+  background: linear-gradient(145deg, #a28ae9, #694cc5);
+}
+.picktitle {
+  max-width: 82%;
+  margin: 0.85rem 0 0.23rem;
+  font-size: clamp(1.3rem, 2vw, 1.9rem);
+  letter-spacing: -0.039em;
+  line-height: 1.16;
+}
+.picktitle strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.picksub {
+  font-size: 0.9rem;
+  font-weight: 480;
+  color: #28544a;
+}
+.violet .picksub {
+  color: #514674;
+}
+.swap {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  translate: -50% -50%;
+  z-index: 2;
+  border-radius: 50%;
+  background: white;
+  width: 2.95rem;
+  height: 2.95rem;
+  justify-content: center;
+  box-shadow:
+    0 2px 8px #24313e22,
+    0 0 0 1px #2637370d;
+  color: #394348;
+}
+.swap:hover {
+  color: var(--green);
+  transform: scale(1.05);
+}
+.viewbar {
+  border-bottom: 1px solid var(--line);
+  margin: 1.35rem 0 1.85rem;
+}
+.views {
+  gap: clamp(0.85rem, 2.5vw, 2.2rem);
+}
+.views button,
+.sectionhead button {
+  display: flex;
+  align-items: center;
+  gap: 0.48rem;
+  color: var(--muted);
+  font-size: 0.94rem;
+  font-weight: 540;
+  min-height: 3.35rem;
+  position: relative;
+  letter-spacing: -0.01em;
+}
+.views button[aria-pressed="true"],
+.views button:hover,
+.sectionhead button:hover {
+  color: #046e52;
+}
+.views button[aria-pressed="true"] {
+  font-weight: 630;
+}
+.views button[aria-pressed="true"]:after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  background: var(--jade);
+  border-radius: 3px;
+}
+.graphlink {
+  color: var(--muted);
+}
+.sectionhead {
+  margin: 1.25rem 0 0.65rem;
+}
+.sectionhead h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  font-size: 1.32rem;
+}
+.count {
+  font-weight: 600;
+  font-size: 0.8rem;
+  letter-spacing: 0;
+  background: #edf0f2;
+  color: #4c575f;
+  border-radius: 1rem;
+  justify-content: center;
+  height: 1.47rem;
+  min-width: 1.47rem;
+}
+.sectionhead button {
+  min-height: 2.75rem;
+  color: var(--green);
+  font-size: 0.88rem;
+  flex: none;
+}
+.matrix {
+  overflow: hidden;
+}
+.matrixline {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(10.6rem, 22%) repeat(2, minmax(0, 1fr));
+  padding: 1.37rem 3.2rem 1.37rem 1.45rem;
+  gap: clamp(1rem, 2vw, 2rem);
+  font-size: 0.94rem;
+  line-height: 1.5;
+}
+.headings {
+  background: var(--soft);
+  padding-block: 0.95rem;
+  font-size: 0.88rem;
+  color: #4d585f;
+  font-weight: 560;
+}
+.sysname {
+  font-weight: 600;
+  line-height: 1.45;
+}
+.sysname .violet {
+  background: var(--violet);
+}
+.techrow,
+.facts section {
+  border-top: 1px solid var(--line);
+}
+.techrow {
+  position: relative;
+  transition: background 0.18s;
+}
+.techrow:hover {
+  background: #fbfcfc;
+}
+.matrixline h3 {
+  font-size: 1rem;
+  line-height: 1.45;
+  gap: 0.75rem;
+  align-self: start;
+  letter-spacing: -0.02em;
+}
+.matrixline h3 small {
+  font-weight: 430;
+  font-size: 0.81rem;
+  letter-spacing: 0;
+  margin-top: 2px;
+}
+.techmark {
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  justify-content: center;
+  color: #345d8a;
+}
+.kafka {
+  color: #20242a;
+}
+.cell .sysname {
+  display: none;
+}
+.cell strong {
+  display: block;
+  font-size: 0.96rem;
+  letter-spacing: -0.012em;
+  font-weight: 620;
+}
+.cell p {
+  color: #535e66;
+  margin-top: 0.25rem;
+  font-size: 0.91rem;
+  line-height: 1.52;
+}
+.cell > div + div {
+  margin-top: 1rem;
+}
+.disclose {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: 1.25rem;
+  color: #536069;
+  min-height: 44px;
+  width: 100%;
+}
+.disclose:focus-visible {
+  outline-offset: -4px;
+}
+.disclose svg {
+  transition: transform 0.16s;
+}
+.expanded .disclose svg {
+  transform: rotate(180deg);
+}
+.costs {
+  background: #f6f9f8;
+  padding-block: 1.15rem;
+}
+.costs h3 {
+  color: var(--green);
+  font-size: 0.92rem;
+}
+.citation {
+  font-size: 0.82rem;
+  margin-top: 0.55rem;
+  gap: 0.2rem;
+  display: inline-flex;
+}
+small.citation {
+  display: block;
+}
+
+@media (max-width: 44rem) {
+  .systems .pickers {
+    gap: 0.6rem;
+  }
+  .picker,
+  .picker.violet {
+    padding: 1rem 0.82rem 3.3rem;
+    min-height: 10rem;
+    border-radius: 1rem;
+    justify-content: flex-start;
+  }
+  .picker .landscape {
+    height: 69%;
+    top: auto;
+    bottom: 0;
+    mask-image: linear-gradient(transparent, #000 52%);
+  }
+  .picker:after {
+    background: linear-gradient(
+      180deg,
+      transparent,
+      #fff8 54%,
+      transparent 80%
+    );
+  }
+  .picker .appicon {
+    width: 2.15rem;
+    height: 2.15rem;
+    border-radius: 0.68rem;
+  }
+  .appicon svg {
+    width: 21px;
+  }
+  .picktitle {
+    font-size: 1.04rem;
+    max-width: 100%;
+    gap: 0.2rem;
+    margin-top: 0.65rem;
+  }
+  .picktitle svg {
+    position: absolute;
+    top: 1.35rem;
+    right: 0.85rem;
+    width: 17px;
+  }
+  .picksub {
+    font-size: 0.74rem;
+  }
+  .swap {
+    width: 2.38rem;
+    height: 2.38rem;
+    top: 78%;
+  }
+  .viewbar {
+    margin: 0.85rem 0 1.1rem;
+  }
+  .views button {
+    font-size: 0.78rem;
+    flex-direction: column;
+    justify-content: center;
+    padding-block: 0.5rem 0.8rem;
+    gap: 0.23rem;
+  }
+  .sectionhead {
+    margin: 0.95rem 0 0.3rem;
+  }
+  .sectionhead h2 {
+    font-size: 1.08rem;
+    gap: 0.32rem;
+  }
+  .sectionhead button {
+    font-size: 0.8rem;
+    gap: 0.2rem;
+  }
+  .count {
+    font-size: 0.7rem;
+    height: 1.2rem;
+    min-width: 1.2rem;
+  }
+  .matrixline {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 1rem;
+    gap: 0.9rem;
+  }
+  .headings {
+    display: none;
+  }
+  .matrixline h3 {
+    grid-column: 1/-1;
+    font-size: 1rem;
+    gap: 0.7rem;
+    padding-right: 1.4rem;
+  }
+  .matrixline h3 small {
+    display: none;
+  }
+  .cell,
+  .cell p,
+  .cell strong {
+    font-size: 0.88rem;
+  }
+  .cell .sysname {
+    display: flex;
+    font-size: 0.78rem;
+    gap: 0.35rem;
+    color: var(--muted);
+    margin-bottom: 0.45rem;
+  }
+  .disclose {
+    align-items: start;
+    padding-top: 1.55rem;
+  }
+  .costs {
+    padding-top: 0.75rem;
+  }
+}
+.live-shell .picker select {
+  z-index: 1;
+  border: 0;
+}
+.systems .picktitle {
+  max-width: min(83%, 33ch);
+}
+.systems .picker .picktitle strong {
+  font-weight: 670;
+}
+.systems .techgroup .techrow:not(:first-child) .matrixline:not(.costs) {
+  padding-block: 1rem;
+  background: #fcfdfd;
+}
+.techgroup + .techgroup {
+  border-top: 2px solid var(--line);
+}
+.systems .citation {
+  min-height: 2rem;
+}
+.systems .pairnote {
+  margin-top: 1.2rem;
+}
+.pair-practice h2,
+.pair-practice p {
+  margin-block: 0.8rem;
+}
+.systems .viewbar {
+  flex-wrap: wrap;
+  gap: 0.8rem;
+}
+.systems .views button {
+  min-height: 3.6rem;
+}
+.systems .disclose {
+  background: transparent;
+  border-radius: 0;
+}
+.systems .costs,
+.systems .facts {
+  color: var(--ink);
+}
+.systems .cell strong {
+  font-weight: 650;
+}
+.systems .cell p {
+  max-width: none;
+}
+.systems .techrow h3 {
+  margin: 0;
+}
+.systems .matrixline {
+  font-size: 0.95rem;
+}
+.systems .matrixline h3 small {
+  font-size: 0.78rem;
+}
+.systems .cell b {
+  font-weight: 600;
+}
+.systems .costs p + .citation {
+  margin-top: 0.2rem;
+}
+.systems .matrixline h3 svg {
+  flex: none;
+}
+.systems .pickers label {
+  margin: 0;
+}
+.systems .techmark {
+  flex: none;
+}
+.systems .techmark svg {
+  max-width: 100%;
+}
+.systems .sysname {
+  overflow-wrap: anywhere;
+}
+.live-main {
+  padding-block-start: clamp(1.55rem, 3vw, 2.9rem);
+}
+@media (max-width: 64rem) {
+  .live-nav a {
+    padding-inline: 0.55rem;
+  }
+  .live-shell .live-add span {
+    display: none;
+  }
+  .live-shell .live-add {
+    width: 44px;
+    padding: 0;
+  }
+  .systems .matrixline {
+    gap: 1rem;
+    padding-inline: 1rem 2.5rem;
+  }
+  .systems .views {
+    gap: 1.3rem;
+  }
+}
+@media (max-width: 54rem) {
+  .live-bar-inner {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 0.5rem;
+    padding-top: 0.45rem;
+  }
+  .live-tools {
+    grid-area: 1/2;
+  }
+  .live-nav {
+    grid-column: 1/-1;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.1rem;
+    padding-block: 0.35rem 0.55rem;
+  }
+  .live-shell .live-nav a {
+    padding-inline: 0;
+    font-size: 0.8rem;
+    min-width: 0;
+  }
+  .systems .views {
+    gap: 1rem;
+  }
+  .systems .views button {
+    font-size: 0.86rem;
+  }
+  .systems .picktitle {
+    max-width: 97%;
+    font-size: 1.25rem;
+  }
+  .systems .picker {
+    padding-inline: 1.35rem;
+  }
+  .systems .picker.violet {
+    padding-left: 1.8rem;
+  }
+}
+@media (max-width: 44rem) {
+  .systems .views {
+    gap: 0.45rem;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .systems .views button {
+    font-size: 0.8rem;
+  }
+  .systems .viewbar {
+    position: relative;
+    margin: 1.1rem 0 1.4rem;
+    justify-content: center;
+  }
+  .systems .viewbar .button {
+    order: -1;
+    width: 100%;
+    min-height: 44px;
+  }
+  .systems .picker,
+  .systems .picker.violet {
+    padding-inline: 0.8rem;
+  }
+  .systems .picktitle {
+    font-size: 1.06rem;
+    max-width: 100%;
+  }
+  .systems .picksub {
+    font-size: 0.75rem;
+    line-height: 1.25;
+  }
+  .systems .matrixline {
+    padding-inline: 0.9rem;
+    gap: 0.75rem;
+  }
+  .systems .cell .sysname {
+    display: flex;
+  }
+  .systems .disclose {
+    align-items: start;
+    padding-top: 1.27rem;
+  }
+  .systems .matrixline h3 small {
+    display: block;
+  }
+  .systems .cell strong,
+  .systems .cell p {
+    font-size: 0.9rem;
+  }
+  .systems .sectionhead h2 {
+    font-size: 1rem;
+  }
+  .systems .techrow .techmark {
+    width: 1.8rem;
+  }
+  .comparehead {
+    align-items: flex-start;
+  }
+  .comparehead h1 {
+    font-size: 1.67rem;
+  }
+  .comparehead button {
+    max-width: 6rem;
+    line-height: 1.3;
+    text-align: right;
+  }
+  .live-shell .live-nav a {
+    flex-direction: column;
+    gap: 0.16rem;
+    font-size: clamp(0.67rem, 2.75vw, 0.8rem);
+    border-radius: 0.8rem;
+  }
+  .live-nav a svg {
+    width: 1.05rem;
+    height: 1.05rem;
+  }
+  .live-shell .reading-heading h1 {
+    font-size: 1.95rem;
+  }
+  .live-shell .capture-tabs button {
+    padding-inline: 0.25rem;
+  }
+}
+@media (max-width: 24rem) {
+  .systems .views button {
+    font-size: 0.73rem;
+  }
+  .systems .sectionhead button svg {
+    display: none;
+  }
+  .systems .sectionhead button {
+    font-size: 0.76rem;
+  }
+  .systems .picktitle {
+    font-size: 0.97rem;
+  }
+  .systems .picksub {
+    font-size: 0.7rem;
+  }
+  .systems .pickers .picker {
+    padding-inline: 0.6rem;
+  }
+  .systems .picker {
+    min-height: 11rem;
+  }
+  .systems .sectionhead {
+    gap: 0.35rem;
+  }
+  .systems .sectionhead h2 {
+    font-size: 0.92rem;
+    gap: 0.25rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-shell :where(button, a, .picker),
+  .systems .disclose svg {
+    transition: none !important;
+    transform: none !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .live-shell .live-bar {
+    background: #fff;
+    backdrop-filter: none;
+  }
+  .landscape {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .picker,
+  .views button[aria-pressed="true"],
+  .swap {
+    border: 1px solid ButtonText;
+  }
+  .landscape {
+    display: none;
+  }
+}
+.systems .matrixline h3 {
+  min-width: 0;
+}
+.systems .matrixline h3 span {
+  min-width: 0;
+}
+.systems .techgroup .matrixline.headings {
+  font-size: 0.85rem;
+}
+.systems .cell strong {
+  color: #1e2931;
+}
+.systems .picker .picktitle strong {
+  min-width: 0;
+}
+.systems .matrixline .cell .citation {
+  min-height: 44px;
+}
+.systems .cell p {
+  white-space: pre-line;
+}
+.systems .picktitle {
+  width: 100%;
+}
+.systems .picker {
+  min-width: 0;
+}
+.systems .viewbar .button {
+  gap: 0.4rem;
+}
+@media (max-width: 44rem) {
+  .systems .matrixline:not(.headings) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .systems .matrixline.headings {
+    display: none;
+  }
+  .systems .picker:after {
+    pointer-events: none;
+  }
+  .systems .landscape {
+    width: 100%;
+  }
+  .systems .picker .picksub {
+    max-width: 85%;
+  }
+}

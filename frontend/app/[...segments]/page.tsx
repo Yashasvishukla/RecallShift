@@ -28,7 +28,7 @@ export default async function Page({
   searchParams,
 }: {
   params: Promise<{ segments: string[] }>;
-  searchParams: Promise<{ source?: string | string[]; day?: string | string[]; topic?: string | string[] }>;
+  searchParams: Promise<{ source?: string | string[]; peer?: string | string[]; day?: string | string[]; topic?: string | string[] }>;
 }) {
   const path = "/" + (await params).segments.join("/");
   if (!fixed.includes(path) && !record.test(path)) notFound();
@@ -40,5 +40,6 @@ export default async function Page({
   const day = date && Number.isFinite(+date) && date.toISOString().slice(0, 10) === query.day ? query.day : undefined;
   const focus = typeof source === "string" && sourceId.test(source) ? source : undefined;
   const topic = path === "/graph" && !focus && typeof query.topic === "string" ? query.topic : undefined;
-  return <Workspace key={path} path={path} focus={focus} day={day} topic={topic} />;
+  const peer = path === "/revision/compare" && typeof query.peer === "string" && sourceId.test(query.peer) ? query.peer : undefined;
+  return <Workspace key={[path,focus,peer].join(":")} peer={peer} path={path} focus={focus} day={day} topic={topic} />;
 }
