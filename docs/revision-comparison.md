@@ -6,7 +6,7 @@ The goal is to show what a saved reading actually says, with enough context to c
 
 ## Try a pair
 
-Use **Add source → Paste text** to save [Subscription feed](examples/feed.txt) and [Order processing](examples/checkout.txt) as separate readings, in that order. These are fictional designs. On the second reading try the recall question, then choose **Read notes**. The highlighted pair is available after parsing, before the hourly inbox check. Use a fresh library to reproduce this example.
+Use **Add source → Paste text** to save [Subscription feed](examples/feed.txt) and [Order processing](examples/checkout.txt) as separate readings, in that order. These are fictional designs. The second digest opens directly. Choose **Compare designs** to change either reading. The highlighted pair is available after parsing, before the hourly inbox check. Use a fresh library to reproduce this example.
 
 | Kafka in the saved designs | Order processing | Subscription feed |
 | --- | --- | --- |
@@ -18,9 +18,11 @@ Use **Add source → Paste text** to save [Subscription feed](examples/feed.txt)
 
 Open either passage to see exactly which words support the comparison. Expand a setting to inspect the two citations for that setting. **Test yourself** hides the pair's answers and keeps both reading titles. Neither source establishes that one architecture is superior or that a named company runs it in production.
 
+See [pair view and evaluation](RecallShift_Graph_Audit.md) for the full two-reading projection. The featured digest and inbox still show the shorter comparison.
+
 ## How the default pair is chosen
 
-- Compare only the signed-in learner's indexed readings. Opening a digest fixes side A. Without a focus, **Compare designs** searches across the library. The manual picker loads only on request.
+- Compare only the signed-in learner's indexed readings. Opening a digest fixes side A. Without a focus, **Compare designs** searches across the library. Two pickers are visible immediately. Group selection loads on request.
 - Require a common component and dimension with distinct, unambiguous values. Client delivery by two different transports remains a separate graph or manual comparison. Embedding similarity, title matches and inbox topic membership cannot establish a role.
 - Recognize the action attached to the component. For example, “uses Redis to cache replay tokens” establishes caching. “Uses Redis to store replay tokens” does not establish replay. A stated reason, consequence or purpose stays with its own quote. No reason is supplied from another reading.
 - Exclude pending reindexing, recognized proposals, alternatives, retractions and broken spans. An explicit withdrawal of a technology anywhere in the reading vetoes that component. Multiple explicit values for one dimension disqualify that dimension. This can omit a valid secondary use or a historical comparison.
@@ -28,11 +30,11 @@ Open either passage to see exactly which words support the comparison. Expand a 
 
 ### Why this study sequence
 
-The learner first attempts a short retrieval question, checks the evidence and opens a structured outline. [Yang et al.](https://pubmed.ncbi.nlm.nih.gov/33683913/) found a benefit from classroom quizzing across varied settings. [Sanchez et al.](https://pubmed.ncbi.nlm.nih.gov/11414729/) found that headings helped readers remember topics and their organization. [Alfieri et al.](https://www.tandfonline.com/doi/abs/10.1080/00461520.2013.775712) found benefits from comparing cases across 57 experiments. These findings motivate the layout. The number of visible bullets, the selection weights and the benefit to RecallShift users require product-specific evaluation.
+A new import opens its outline immediately. In Revision, the learner can attempt a short retrieval question before opening the evidence. [Yang et al.](https://pubmed.ncbi.nlm.nih.gov/33683913/) found a benefit from classroom quizzing across varied settings. [Sanchez et al.](https://pubmed.ncbi.nlm.nih.gov/11414729/) found that headings helped readers remember topics and their organization. [Alfieri et al.](https://www.tandfonline.com/doi/abs/10.1080/00461520.2013.775712) found benefits from comparing cases across 57 experiments. These findings motivate the layout. The number of visible bullets, the selection weights and the benefit to RecallShift users require product-specific evaluation.
 
 ## What “14 of 15” means
 
-**Compare designs → Choose readings manually** can summarize groups. The **Comparison inbox** uses the same calculation across the readings linked to each topic at the last hourly check. Its total can differ from the number of articles in the library. A passing reference to Kafka in a title or inventory does not put a reading in the Kafka inbox group.
+**Compare designs → Group comparison** can summarize groups. The **Comparison inbox** uses the same calculation across the readings linked to each topic at the last hourly check. Its total can differ from the number of articles in the library. A passing reference to Kafka in a title or inventory does not put a reading in the Kafka inbox group.
 
 In the [15-reading test](../backend/tests/test_comparison_summary.py), fourteen readings describe one configuration and the reading titled *Archive* describes another. The first level answers the design questions directly.
 
@@ -99,7 +101,7 @@ For the chat reading, one prompt asks why the connection carries traffic in both
 
 ### 3. Choose the comparison set
 
-Open **Comparison inbox → Compare designs → Choose readings manually**. The picker starts with a focused reading, if supplied, and readings added or reviewed today in the learner's time zone, up to fifteen. The learner can change the selection. **Compare selected readings** runs locally. For two to six readings, **Compare with** the enabled provider starts the additional review described below. The server checks ownership, readability, the configured provider, consent, concurrency and daily allowance. One provider review reserves one allowance entry, even if it returns no rows.
+Open **Comparison inbox → Compare designs → Group comparison**. The picker starts with a focused reading, if supplied, and readings added or reviewed today in the learner's time zone, up to fifteen. The learner can change the selection. **Compare selected readings** runs locally. For two to six readings, **Compare with** the enabled provider starts the additional review described below. The server checks ownership, readability, the configured provider, consent, concurrency and daily allowance. One provider review reserves one allowance entry, even if it returns no rows.
 
 ### 4. Extract candidates from the underlying text
 

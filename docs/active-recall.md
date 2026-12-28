@@ -1,6 +1,6 @@
 # Active Recall and the comparison inbox
 
-The reader has already read the article. The first task is to reconstruct an idea from memory. The second is to distinguish situations where that idea plays different roles. The two tasks have different evidence requirements and share a sequence. The comparison appears only after the learner opens the notes.
+Imports open the saved digest immediately. Start Active Recall from the digest or Revision when ready. Comparison practice lets the reader reconstruct both roles, check the citations and retry selected differences.
 
 ## What the research supports
 

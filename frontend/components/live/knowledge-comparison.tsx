@@ -7,8 +7,8 @@ import { Action } from "../common";
 import { Button } from "../ui/button";
 import { api, Me, useAction, useResource, Waiting } from "./client";
 import { ComparisonPoints, type Point } from "./comparison-points";
-import { PageHeading, SourceLabel, sourceKinds } from "./reading";
-import { AutomaticComparison } from "./paired-use";
+import { SourceLabel, sourceKinds } from "./reading";
+import { LivePair } from "./design-pair";
 
 type Reading = SourceLabel & { studied_today: boolean };
 type Readings = { sources: Reading[]; max_sources: number; max_local_sources: number };
@@ -203,24 +203,15 @@ function ComparisonForm({ me, readings, focus }: { me: Me; readings: Readings; f
   </>;
 }
 
-function ManualComparison({ me, focus }: { me: Me; focus?: string }) {
-  const { value, ...state } = useResource<Readings>("/reading/comparison/sources", me.id);
-  return value ? <ComparisonForm key={focus ?? "today"} me={me} readings={value} focus={focus} /> : <Waiting {...state} />;
-}
-
-export function KnowledgeComparison({ me, focus }: { me: Me; focus?: string }) {
-  const [manual, setManual] = useState(false);
-  return <>
-    <Link className="reading-back" href="/insights"><ArrowLeft size={16} aria-hidden /> Comparison inbox</Link>
-    <PageHeading title="Compare designs">
-      See how two readings use the same technology. Open either passage to check its wording.
-    </PageHeading>
-    {!manual && <AutomaticComparison key={focus ?? "library"} me={me} focus={focus} />}
-    <div className="reading-actions manual-comparison">
-      <button type="button" className="text-action" aria-expanded={manual} onClick={() => setManual(!manual)}>
-        {manual ? "Back to automatic comparison" : "Choose readings manually"}
-      </button>
-    </div>
-    {manual && <ManualComparison me={me} focus={focus} />}
-  </>;
+export function KnowledgeComparison({ me, focus,peer }: { me: Me; focus?: string;peer?:string }) {
+ const [manual,setManual]=useState(false);
+ const {value,...state}=useResource<Readings>("/reading/comparison/sources",me.id);
+ return <>
+ <div className="comparehead">
+ <h1>Compare designs</h1>
+ <button className="text-action" aria-expanded={manual} onClick={()=>setManual(!manual)}>{manual?"Back to two designs":"Group comparison"}</button>
+ </div>
+ {!value?<Waiting {...state}/>:manual||value.sources.length<2?<ComparisonForm me={me} readings={value} focus={focus}/>:<LivePair me={me} focus={focus} peer={peer} options={value.sources}/>}
+ <div className="reading-actions"><Link className="reading-back" href="/insights"><ArrowLeft size={16} aria-hidden/> Comparison inbox</Link></div>
+ </>;
 }

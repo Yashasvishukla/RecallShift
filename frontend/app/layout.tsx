@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { LiveShell } from "../components/live/shell";
 import "./globals.css";
 import "./live.css";
+import "./pair.css";
+import "./redesign.css";
 
 export const metadata: Metadata = {
   title: { default: "RecallShift", template: "%s · RecallShift" },

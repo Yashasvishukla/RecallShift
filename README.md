@@ -22,8 +22,8 @@ The default stack includes local semantic search. The first start downloads abou
 
 Open [localhost:3000](http://localhost:3000), create an account, and save your recovery code.
 
-1. Choose **Add source**, add text, an article URL or a text-based PDF and select **Create digest**. Answer from memory in **Active Recall** or choose **Read notes** for a takeaway and grouped bullets. Expand additional details and exceptions for a deeper review.
-2. When two readings give different uses or settings for the same technology, the notes show one pair automatically. Open either citation to highlight the exact text. Try the [two sample readings](docs/revision-comparison.md#try-a-pair). The bell opens the hourly **Comparison inbox**. **Compare designs** also selects a pair, with an optional manual comparison for up to 15 readings.
+1. Choose **Add source**, add text, an article URL or a text-based PDF and select **Create digest**. The digest opens directly. Choose **Start Active Recall** later, when you are ready to practise. Expand additional details and exceptions for a deeper review.
+2. When two readings give different uses or settings for the same technology, the notes show one pair automatically. Open either citation to highlight the exact text. Try the [two sample readings](docs/revision-comparison.md#try-a-pair). The bell opens the hourly **Comparison inbox**. **Compare** lets you choose either design, swap them, inspect cited details and practise the pair. **Group comparison** supports up to 15 readings.
 3. Open **Calendar** to see automatic review slots. Drag a reading to another time or open the event to edit its date and time.
 
 ## Optional AI features
@@ -43,6 +43,8 @@ To switch models later, change only `OPENROUTER_MODEL` to another named `:free` 
 Run `docker compose down` to stop the app. Data persists in a Docker volume. If port 3000 is in use, set `RECALLSHIFT_PORT` in `.env` before starting.
 
 ## Documentation
+
+- [Two-design comparison and evaluation](docs/RecallShift_Graph_Audit.md)
 
 - [Research behind Active Recall and the comparison inbox](docs/active-recall.md)
 - [How revision and comparisons select evidence, with a worked example](docs/revision-comparison.md)
